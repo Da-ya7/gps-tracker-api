@@ -60,7 +60,7 @@ alembic upgrade head
 python -m scripts.seed
 ```
 
-The seed script uses `GpsDemo!2026` as a development-only password for the three demo users and stores bcrypt hashes, not plaintext passwords. Do not use this password outside local development.
+The seed script reads `SEED_DEMO_PASSWORD` from the environment when it needs to create demo users. Set a unique local value in `.env`; it must be 12 to 72 UTF-8 bytes and is stored only as a bcrypt hash. Never put the value in source control or use it outside local development.
 
 MySQL `DATETIME` columns do not retain timezone information. The application writes naive UTC values consistently; interpret returned database datetimes as UTC. GPS timestamps use millisecond precision.
 
@@ -94,7 +94,23 @@ pip install -r requirements.txt
 
 The repository's `.env` contains local-only development values and is ignored by Git. To set up another environment, copy `.env.example` to `.env` and replace the placeholder values. Keep real credentials out of source control.
 
-Set `SECRET_KEY` and `GPS_INGEST_API_KEY` to separate cryptographically random values of at least 32 characters before starting the API. `ALGORITHM` is restricted to `HS256`, and `ACCESS_TOKEN_EXPIRE_MINUTES` defaults to 60. `GPS_ONLINE_THRESHOLD_SECONDS` defaults to 60. Never reuse database credentials as either key.
+Set `SECRET_KEY` and `GPS_INGEST_API_KEY` to separate cryptographically random values of at least 32 characters before starting the API. Set `SEED_DEMO_PASSWORD` to a unique local password before creating demo users. `ALGORITHM` is restricted to `HS256`, and `ACCESS_TOKEN_EXPIRE_MINUTES` defaults to 60. `GPS_ONLINE_THRESHOLD_SECONDS` defaults to 60. Never reuse database credentials as either key.
+
+| Variable | Purpose |
+|---|---|
+| `APP_NAME`, `APP_ENV` | API title and environment label |
+| `DATABASE_URL` | SQLAlchemy database connection, including credentials |
+| `DATABASE_HOST_OVERRIDE`, `DATABASE_PORT_OVERRIDE` | Optional SQLAlchemy URL overrides; Compose sets these for container networking |
+| `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `MYSQL_PORT` | MySQL container setup; use development-only values locally |
+| `SECRET_KEY`, `ALGORITHM`, `ACCESS_TOKEN_EXPIRE_MINUTES` | JWT signing configuration; algorithm is restricted to HS256 |
+| `SEED_DEMO_PASSWORD` | Local seed-account password; required only when the seed script creates users |
+| `MQTT_BROKER_HOST`, `MQTT_BROKER_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD` | MQTT broker address and optional local-development credentials |
+| `GPS_INGEST_API_KEY` | Separate API key for REST GPS ingestion |
+| `GPS_ONLINE_THRESHOLD_SECONDS` | Age limit for reporting a latest location as online |
+| `GPS_SIMULATOR_PUBLISH_INTERVAL_SECONDS` | Simulator interval per vehicle; defaults to 2 seconds |
+| `GPS_SIMULATOR_MIN_SPEED_KMH`, `GPS_SIMULATOR_MAX_SPEED_KMH` | Simulator speed range in km/h; defaults to 15–45 |
+| `GPS_SIMULATOR_VEHICLES` | Optional comma-separated vehicle codes; blank means all assigned vehicles |
+| `GPS_SIMULATOR_DATABASE_RETRY_SECONDS` | Initial database retry delay; later retries use capped exponential backoff |
 
 ## Start MySQL and Mosquitto
 
@@ -203,7 +219,7 @@ Run the automated authentication, assignment, GPS, REST, MQTT, and simulator sui
 python -m pytest -q
 ```
 
-In Swagger, open `http://127.0.0.1:8000/docs`, call `POST /api/v1/auth/login` with a seeded user's email and the Phase 2 development demo password, then use **Authorize** and enter `Bearer <access_token>` before calling `GET /api/v1/auth/me`. In Postman, send the same login JSON, copy `access_token`, then select **Bearer Token** authorization for the `/me` request.
+In Swagger, open `http://127.0.0.1:8000/docs`, call `POST /api/v1/auth/login` with a seeded user's email and the local `SEED_DEMO_PASSWORD` value, then use **Authorize** and enter `Bearer <access_token>` before calling `GET /api/v1/auth/me`. The login JSON shape is `{"email":"user1@example.com","password":"<SEED_DEMO_PASSWORD>"}`. In Postman, send the same login JSON, copy `access_token`, then select **Bearer Token** authorization for the `/me` request.
 
 In PowerShell, load the API key without printing it and submit a timestamped update:
 
@@ -263,4 +279,12 @@ The current-location status is calculated dynamically: a location no older than 
 
 ## Scope
 
-Registration, refresh tokens, logout/revocation, GPS simulation, live WebSockets, analytics, notifications, and route-deviation detection are not implemented.
+Registration, refresh tokens, logout/revocation, live WebSockets, analytics, notifications, and route-deviation detection are not implemented.
+
+## Known limitations
+
+- Docker Compose starts MySQL and Mosquitto, plus the optional simulator; FastAPI is started separately with Uvicorn.
+- Anonymous MQTT access is enabled only for local development. Production needs broker authentication, topic ACLs, TLS, and managed secrets.
+- GPS REST ingestion uses one shared API key rather than individual device credentials. Protect and rotate it like a secret.
+- Access tokens are stateless; logout, refresh tokens, and token revocation are not implemented.
+- The default automated suite uses in-memory SQLite. MySQL and broker integration checks require separate test resources and should never target a database containing real user data.

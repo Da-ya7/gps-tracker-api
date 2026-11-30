@@ -16,15 +16,34 @@ class Settings(BaseSettings):
     secret_key: SecretStr = Field(min_length=32)
     algorithm: Literal["HS256"] = "HS256"
     access_token_expire_minutes: int = Field(default=60, ge=1)
+    seed_demo_password: SecretStr | None = None
     mqtt_username: str | None = None
     mqtt_password: SecretStr | None = None
     gps_ingest_api_key: SecretStr = Field(min_length=32)
     gps_online_threshold_seconds: int = Field(default=60, ge=1)
-    gps_simulator_publish_interval_seconds: float = Field(default=2.0, gt=0)
-    gps_simulator_min_speed_kmh: float = Field(default=15.0, ge=0, le=99999.99)
-    gps_simulator_max_speed_kmh: float = Field(default=45.0, ge=0, le=99999.99)
+    gps_simulator_publish_interval_seconds: float = Field(
+        default=2.0,
+        gt=0,
+        allow_inf_nan=False,
+    )
+    gps_simulator_min_speed_kmh: float = Field(
+        default=15.0,
+        ge=0,
+        le=99999.99,
+        allow_inf_nan=False,
+    )
+    gps_simulator_max_speed_kmh: float = Field(
+        default=45.0,
+        ge=0,
+        le=99999.99,
+        allow_inf_nan=False,
+    )
     gps_simulator_vehicles: str | None = None
-    gps_simulator_database_retry_seconds: float = Field(default=5.0, gt=0)
+    gps_simulator_database_retry_seconds: float = Field(
+        default=5.0,
+        gt=0,
+        allow_inf_nan=False,
+    )
 
     @model_validator(mode="after")
     def validate_gps_simulator_speed_range(self) -> "Settings":

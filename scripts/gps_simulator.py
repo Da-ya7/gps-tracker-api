@@ -206,11 +206,11 @@ def load_vehicle_routes(
             )
             continue
 
-        coordinates = tuple(
-            Coordinate(float(point.lat), float(point.lng))
-            for point in route_points
-        )
         try:
+            coordinates = tuple(
+                Coordinate(float(point.lat), float(point.lng))
+                for point in route_points
+            )
             simulation = VehicleSimulation(vehicle_code, coordinates)
         except ValueError as error:
             logger.warning(

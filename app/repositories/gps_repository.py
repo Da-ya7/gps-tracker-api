@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import case, select
+from sqlalchemy import case, select, text
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -51,8 +51,17 @@ def insert_gps_history(
     dialect_name = session.get_bind().dialect.name
 
     if dialect_name == "mysql":
-        statement = mysql_insert(table).values(**values)
-        statement = statement.on_duplicate_key_update(id=table.c.id)
+        statement = mysql_insert(table).prefix_with("IGNORE").values(**values)
+        result = session.execute(statement)
+        if result.rowcount == 1:
+            return True
+
+        warnings = session.execute(text("SHOW WARNINGS")).all()
+        if result.rowcount == 0 and warnings and all(
+            warning[1] == 1062 for warning in warnings
+        ):
+            return False
+        raise RuntimeError("MySQL ignored a GPS history insert unexpectedly")
     elif dialect_name == "sqlite":
         statement = sqlite_insert(table).values(**values)
         statement = statement.on_conflict_do_nothing(
@@ -93,6 +102,9 @@ def upsert_latest_location(
     dialect_name = session.get_bind().dialect.name
 
     if dialect_name == "mysql":
+        previous_timestamp = session.scalar(
+            select(table.c.ts).where(table.c.vehicle_id == vehicle_id)
+        )
         statement = mysql_insert(table).values(**values)
         incoming = statement.inserted
         statement = statement.on_duplicate_key_update(
@@ -116,6 +128,10 @@ def upsert_latest_location(
                 (incoming.ts > table.c.ts, incoming.ts),
                 else_=table.c.ts,
             ),
+        )
+        result = session.execute(statement)
+        return result.rowcount == 2 or (
+            previous_timestamp is None and result.rowcount == 1
         )
     elif dialect_name == "sqlite":
         statement = sqlite_insert(table).values(**values)

@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
@@ -9,6 +11,10 @@ from sqlalchemy.orm import Session
 
 import app.services.gps_ingest_service as gps_ingest_service
 from app.models import GPSHistory, VehicleLatestLocation
+from app.repositories.gps_repository import (
+    insert_gps_history,
+    upsert_latest_location,
+)
 from app.schemas.gps import GPSData
 from app.services.gps_ingest_service import (
     UnknownVehicleError,
@@ -180,6 +186,70 @@ def test_duplicate_message_is_idempotent(
         VehicleLatestLocation,
         assignment_data["vehicles"]["BUS-001"].id,
     ) is not None
+
+
+def test_mysql_duplicate_insert_reports_not_inserted() -> None:
+    session = Mock()
+    session.get_bind.return_value.dialect.name = "mysql"
+    session.execute.side_effect = [
+        SimpleNamespace(rowcount=0),
+        SimpleNamespace(all=lambda: [("Warning", 1062, "duplicate key")]),
+    ]
+
+    inserted = insert_gps_history(
+        session,
+        vehicle_id=1,
+        data=valid_gps_data(),
+        idempotency_key="same-message",
+    )
+
+    assert inserted is False
+    assert session.execute.call_count == 2
+
+
+def test_mysql_ignored_insert_without_duplicate_warning_fails() -> None:
+    session = Mock()
+    session.get_bind.return_value.dialect.name = "mysql"
+    session.execute.side_effect = [
+        SimpleNamespace(rowcount=0),
+        SimpleNamespace(all=lambda: [("Warning", 3819, "check constraint")]),
+    ]
+
+    with pytest.raises(RuntimeError, match="ignored a GPS history insert unexpectedly"):
+        insert_gps_history(
+            session,
+            vehicle_id=1,
+            data=valid_gps_data(),
+            idempotency_key="invalid-message",
+        )
+
+
+@pytest.mark.parametrize(
+    ("previous_timestamp", "rowcount", "expected"),
+    [
+        (None, 1, True),
+        (datetime(2026, 1, 1), 2, True),
+        (datetime(2026, 1, 1), 1, False),
+    ],
+)
+def test_mysql_latest_upsert_reports_whether_it_changed(
+    previous_timestamp: datetime | None,
+    rowcount: int,
+    expected: bool,
+) -> None:
+    session = Mock()
+    session.get_bind.return_value.dialect.name = "mysql"
+    session.scalar.return_value = previous_timestamp
+    session.execute.return_value.rowcount = rowcount
+
+    updated = upsert_latest_location(
+        session,
+        vehicle_id=1,
+        data=valid_gps_data(),
+        updated_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    )
+
+    assert updated is expected
 
 
 def test_duplicate_of_pre_migration_history_is_not_added(

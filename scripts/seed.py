@@ -5,10 +5,10 @@ from passlib.context import CryptContext
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models import Assignment, Route, RoutePoint, User, Vehicle
 
-DEMO_PASSWORD = "GpsDemo!2026"
 password_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
@@ -58,12 +58,26 @@ VEHICLE_DATA = (
 )
 
 
-def get_or_create_user(session: Session, email: str, name: str) -> User:
+def get_or_create_user(
+    session: Session,
+    email: str,
+    name: str,
+    seed_password: str | None,
+) -> User:
     user = session.scalar(select(User).where(User.email == email))
     if user is None:
+        if (
+            seed_password is None
+            or seed_password.startswith("replace_with_")
+            or not 12 <= len(seed_password.encode("utf-8")) <= 72
+        ):
+            raise RuntimeError(
+                "Set SEED_DEMO_PASSWORD to a unique password of 12 to 72 UTF-8 bytes "
+                "before creating demo users"
+            )
         user = User(
             email=email,
-            password_hash=password_context.hash(DEMO_PASSWORD),
+            password_hash=password_context.hash(seed_password),
             name=name,
         )
         session.add(user)
@@ -102,10 +116,15 @@ def get_or_create_vehicle(
 
 
 def seed_data() -> None:
+    seed_password = (
+        settings.seed_demo_password.get_secret_value()
+        if settings.seed_demo_password is not None
+        else None
+    )
     with SessionLocal() as session:
         with session.begin():
             users = {
-                email: get_or_create_user(session, email, name)
+                email: get_or_create_user(session, email, name, seed_password)
                 for email, name in USER_DATA
             }
             routes = {
