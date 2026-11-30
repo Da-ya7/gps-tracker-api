@@ -1,6 +1,6 @@
 # GPS Vehicle Tracking API
 
-Phase 1 establishes the backend foundation for a GPS-based vehicle tracking system. It provides centralized configuration, a SQLAlchemy database connection, a FastAPI application with a database health check, and local MySQL and MQTT services. It does not yet include business models, authentication, tracking APIs, or an MQTT subscriber.
+This project currently includes Phase 1's backend foundation and Phase 2's database schema. It provides centralized configuration, SQLAlchemy models, Alembic migrations, an idempotent development seed script, a FastAPI database health check, and local MySQL and MQTT services. It does not include authentication APIs, tracking APIs, or an MQTT subscriber.
 
 ## Technology stack
 
@@ -20,17 +20,34 @@ app/
   core/config.py       Environment and .env configuration
   db/base.py           SQLAlchemy DeclarativeBase
   db/session.py        Shared engine and SessionLocal factory
-  models/              Reserved for later-phase models
+  models/              User, route, route-point, vehicle, assignment, and GPS tables
   schemas/             Reserved for request and response schemas
   repositories/        Reserved for data access logic
   services/            Reserved for business logic
   api/v1/              Reserved for versioned API routes
   mqtt/                Reserved for MQTT integration
   main.py              FastAPI app, root endpoint, and database health check
+alembic/                Migration environment and versioned schema changes
+scripts/seed.py         Idempotent development data setup
 mosquitto/              Local broker configuration
 ```
 
 The health endpoint runs `SELECT 1` using the shared SQLAlchemy engine. The engine enables `pool_pre_ping` to detect stale pooled connections and recycles connections after 30 minutes.
+
+## Database schema and migrations
+
+The seven application tables are `users`, `routes`, `route_points`, `vehicles`, `assignments`, `vehicle_latest_location`, and `gps_history`. Uniqueness, foreign keys, coordinate range checks, and the `(vehicle_id, ts)` history index are enforced in the database. Assignment relationships are one-to-one for users and vehicles; a route can have many points and many assignments.
+
+After MySQL is running, apply committed migrations and seed the demo data:
+
+```powershell
+alembic upgrade head
+python -m scripts.seed
+```
+
+The seed script uses `GpsDemo!2026` as a development-only password for the three demo users and stores bcrypt hashes, not plaintext passwords. Do not use this password outside local development.
+
+MySQL `DATETIME` columns do not retain timezone information. The application writes naive UTC values consistently; interpret returned database datetimes as UTC. GPS timestamps use millisecond precision.
 
 ## Prerequisites
 
@@ -85,7 +102,7 @@ docker compose down
 
 ### MySQL configuration
 
-Compose reads `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`, and `MYSQL_ROOT_PASSWORD` from `.env`. The application connects through `DATABASE_URL`, by default:
+Compose reads `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`, and `MYSQL_ROOT_PASSWORD` from `.env`. `MYSQL_PORT` selects the host port (default `3306`), while MySQL listens on `3306` inside the container. If another local MySQL server is using port `3306`, choose a free host port and update both `MYSQL_PORT` and the port in `DATABASE_URL`. The application connection URL is:
 
 ```text
 mysql+pymysql://gps_user:<local-password>@127.0.0.1:3306/gps_tracker

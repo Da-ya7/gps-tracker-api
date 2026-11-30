@@ -1,0 +1,173 @@
+from decimal import Decimal
+from typing import TypedDict
+
+from passlib.context import CryptContext
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.db.session import SessionLocal
+from app.models import Assignment, Route, RoutePoint, User, Vehicle
+
+DEMO_PASSWORD = "GpsDemo!2026"
+password_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+
+class RouteSeedData(TypedDict):
+    name: str
+    description: str
+    start_name: str
+    end_name: str
+    points: tuple[tuple[Decimal, Decimal], ...]
+
+
+USER_DATA = (
+    ("user1@example.com", "Demo User 1"),
+    ("user2@example.com", "Demo User 2"),
+    ("user3@example.com", "Demo User 3"),
+)
+
+ROUTE_DATA: tuple[RouteSeedData, ...] = (
+    {
+        "name": "Route A",
+        "description": "Seattle downtown to Seattle-Tacoma International Airport",
+        "start_name": "Seattle City Hall",
+        "end_name": "Seattle-Tacoma International Airport",
+        "points": (
+            (Decimal("47.606200"), Decimal("-122.332100")),
+            (Decimal("47.540800"), Decimal("-122.293400")),
+            (Decimal("47.450200"), Decimal("-122.308800")),
+        ),
+    },
+    {
+        "name": "Route B",
+        "description": "Seattle downtown to Bellevue",
+        "start_name": "Seattle City Hall",
+        "end_name": "Bellevue Transit Center",
+        "points": (
+            (Decimal("47.606200"), Decimal("-122.332100")),
+            (Decimal("47.615000"), Decimal("-122.203000")),
+            (Decimal("47.610100"), Decimal("-122.201500")),
+        ),
+    },
+)
+
+VEHICLE_DATA = (
+    ("BUS-001", "DEMO-001", "gps-bus-001"),
+    ("BUS-002", "DEMO-002", "gps-bus-002"),
+    ("BUS-003", "DEMO-003", "gps-bus-003"),
+)
+
+
+def get_or_create_user(session: Session, email: str, name: str) -> User:
+    user = session.scalar(select(User).where(User.email == email))
+    if user is None:
+        user = User(
+            email=email,
+            password_hash=password_context.hash(DEMO_PASSWORD),
+            name=name,
+        )
+        session.add(user)
+        session.flush()
+    return user
+
+
+def get_or_create_route(session: Session, route_data: RouteSeedData) -> Route:
+    route = session.scalar(
+        select(Route).where(Route.name == route_data["name"])
+    )
+    if route is None:
+        route = Route(
+            name=route_data["name"],
+            description=route_data["description"],
+            start_name=route_data["start_name"],
+            end_name=route_data["end_name"],
+        )
+        session.add(route)
+        session.flush()
+    return route
+
+
+def get_or_create_vehicle(
+    session: Session,
+    code: str,
+    plate: str,
+    mqtt_id: str,
+) -> Vehicle:
+    vehicle = session.scalar(select(Vehicle).where(Vehicle.code == code))
+    if vehicle is None:
+        vehicle = Vehicle(code=code, plate=plate, mqtt_id=mqtt_id)
+        session.add(vehicle)
+        session.flush()
+    return vehicle
+
+
+def seed_data() -> None:
+    with SessionLocal() as session:
+        with session.begin():
+            users = {
+                email: get_or_create_user(session, email, name)
+                for email, name in USER_DATA
+            }
+            routes = {
+                str(route_data["name"]): get_or_create_route(session, route_data)
+                for route_data in ROUTE_DATA
+            }
+            vehicles = {
+                code: get_or_create_vehicle(session, code, plate, mqtt_id)
+                for code, plate, mqtt_id in VEHICLE_DATA
+            }
+
+            for route_data in ROUTE_DATA:
+                route = routes[str(route_data["name"])]
+                for sequence, (latitude, longitude) in enumerate(
+                    route_data["points"],
+                    start=1,
+                ):
+                    point = session.scalar(
+                        select(RoutePoint).where(
+                            RoutePoint.route_id == route.id,
+                            RoutePoint.seq == sequence,
+                        )
+                    )
+                    if point is None:
+                        session.add(
+                            RoutePoint(
+                                route=route,
+                                seq=sequence,
+                                lat=latitude,
+                                lng=longitude,
+                            )
+                        )
+
+            assignment_data = (
+                ("user1@example.com", "Route A", "BUS-001"),
+                ("user2@example.com", "Route B", "BUS-002"),
+                ("user3@example.com", "Route A", "BUS-003"),
+            )
+            for email, route_name, vehicle_code in assignment_data:
+                user = users[email]
+                route = routes[route_name]
+                vehicle = vehicles[vehicle_code]
+                assignment = session.scalar(
+                    select(Assignment).where(Assignment.user_id == user.id)
+                )
+                if assignment is None:
+                    session.add(
+                        Assignment(user=user, route=route, vehicle=vehicle)
+                    )
+                elif (
+                    assignment.route_id != route.id
+                    or assignment.vehicle_id != vehicle.id
+                ):
+                    raise ValueError(
+                        f"Seed assignment for {email} conflicts with existing data"
+                    )
+
+    print(
+        "Seed data is ready: 3 users, 2 routes, 3 vehicles, "
+        "3 assignments, and 6 route points."
+    )
+
+
+if __name__ == "__main__":
+    seed_data()
