@@ -1,14 +1,15 @@
 # GPS Vehicle Tracking API
 
-This project currently includes Phase 1's backend foundation and Phase 2's database schema. It provides centralized configuration, SQLAlchemy models, Alembic migrations, an idempotent development seed script, a FastAPI database health check, and local MySQL and MQTT services. It does not include authentication APIs, tracking APIs, or an MQTT subscriber.
+This project currently includes the Phase 1 backend foundation, Phase 2 database schema, and Phase 3 user login with JWT authentication. It provides centralized configuration, SQLAlchemy models, Alembic migrations, an idempotent development seed script, protected user identity endpoint, a FastAPI database health check, and local MySQL and MQTT services. It does not include registration, tracking APIs, or an MQTT subscriber.
 
 ## Technology stack
 
 - Python 3.11+
 - FastAPI and Uvicorn
 - SQLAlchemy 2.0 and PyMySQL
-- Alembic (dependency included; no business migrations in this phase)
+- Alembic versioned database migrations
 - Pydantic Settings
+- PyJWT, Passlib/bcrypt, and Pydantic email validation
 - MySQL 8.0
 - Eclipse Mosquitto 2 and Paho MQTT (dependency only)
 - Docker Compose
@@ -18,13 +19,15 @@ This project currently includes Phase 1's backend foundation and Phase 2's datab
 ```text
 app/
   core/config.py       Environment and .env configuration
+  core/security.py     Password hashing and JWT signing/decoding
+  core/deps.py         Database and current-user dependencies
   db/base.py           SQLAlchemy DeclarativeBase
   db/session.py        Shared engine and SessionLocal factory
   models/              User, route, route-point, vehicle, assignment, and GPS tables
-  schemas/             Reserved for request and response schemas
+  schemas/             Login, token, and safe user response schemas
   repositories/        Reserved for data access logic
-  services/            Reserved for business logic
-  api/v1/              Reserved for versioned API routes
+  services/auth_service.py  Credential checks and token creation
+  api/v1/auth.py       Login and protected current-user routes
   mqtt/                Reserved for MQTT integration
   main.py              FastAPI app, root endpoint, and database health check
 alembic/                Migration environment and versioned schema changes
@@ -79,6 +82,8 @@ pip install -r requirements.txt
 
 The repository's `.env` contains local-only development values and is ignored by Git. To set up another environment, copy `.env.example` to `.env` and replace the placeholder values. Keep real credentials out of source control.
 
+Set `SECRET_KEY` to a cryptographically random value of at least 32 characters before starting the API. `ALGORITHM` is restricted to `HS256`, and `ACCESS_TOKEN_EXPIRE_MINUTES` defaults to 60. Never reuse database credentials as the JWT signing key.
+
 ## Start MySQL and Mosquitto
 
 Start the services in the background:
@@ -109,6 +114,7 @@ mysql+pymysql://gps_user:<local-password>@127.0.0.1:3306/gps_tracker
 ```
 
 Use development-only credentials locally. Production deployments must supply managed secrets and must not use the example credentials.
+If a database password contains reserved URL characters (such as `@`), percent-encode them in `DATABASE_URL` (for example, `@` becomes `%40`). Compose's separate `MYSQL_PASSWORD` value remains the original unencoded password.
 
 ### MQTT configuration
 
@@ -130,6 +136,8 @@ The API is available at `http://127.0.0.1:8000`. Interactive API documentation i
 |---|---|---|
 | GET | `/` | Basic application status |
 | GET | `/health` | Checks actual MySQL connectivity with `SELECT 1`; responds with HTTP 503 if unavailable |
+| POST | `/api/v1/auth/login` | Verify demo-user credentials and return an access token |
+| GET | `/api/v1/auth/me` | Return the authenticated user's safe profile (Bearer token required) |
 
 Test the endpoints from PowerShell:
 
@@ -144,6 +152,18 @@ Successful health response:
 {"status":"healthy","database":"connected"}
 ```
 
+### Test authentication
+
+Run the automated authentication suite against an isolated in-memory SQLite database. It does not use or modify the development MySQL database:
+
+```powershell
+python -m pytest -q
+```
+
+In Swagger, open `http://127.0.0.1:8000/docs`, call `POST /api/v1/auth/login` with a seeded user's email and the Phase 2 development demo password, then use **Authorize** and enter `Bearer <access_token>` before calling `GET /api/v1/auth/me`. In Postman, send the same login JSON, copy `access_token`, then select **Bearer Token** authorization for the `/me` request.
+
+Unknown emails and incorrect passwords both return HTTP 401 with the same message. A correct password for an inactive account returns HTTP 403. Missing, invalid, or expired tokens return HTTP 401 with `WWW-Authenticate: Bearer`.
+
 ## Scope
 
-This is Phase 1 only. User authentication, business models, GPS data, MQTT subscription, and business APIs are intentionally deferred.
+Registration, refresh tokens, logout/revocation, route and vehicle APIs, GPS ingestion, and MQTT subscription are not implemented.

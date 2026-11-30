@@ -1,6 +1,7 @@
 from functools import lru_cache
+from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,6 +11,9 @@ class Settings(BaseSettings):
     database_url: str
     mqtt_broker_host: str = "localhost"
     mqtt_broker_port: int = Field(default=1883, ge=1, le=65535)
+    secret_key: SecretStr = Field(min_length=32)
+    algorithm: Literal["HS256"] = "HS256"
+    access_token_expire_minutes: int = Field(default=60, ge=1)
 
     model_config = SettingsConfigDict(
         env_file=".env",

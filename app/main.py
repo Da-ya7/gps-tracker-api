@@ -1,15 +1,20 @@
 import logging
 
-from fastapi import FastAPI, Response, status
+from fastapi import APIRouter, FastAPI, Response, status
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.api.v1.auth import router as auth_router
 from app.core.config import settings
 from app.db.session import engine
 
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title=settings.app_name)
+
+api_router = APIRouter(prefix="/api/v1")
+api_router.include_router(auth_router)
+app.include_router(api_router)
 
 
 @app.get("/")
