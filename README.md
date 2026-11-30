@@ -1,6 +1,6 @@
 # GPS Vehicle Tracking API
 
-This project currently includes the Phase 1 backend foundation, Phase 2 database schema, and Phase 3 user login with JWT authentication. It provides centralized configuration, SQLAlchemy models, Alembic migrations, an idempotent development seed script, protected user identity endpoint, a FastAPI database health check, and local MySQL and MQTT services. It does not include registration, tracking APIs, or an MQTT subscriber.
+This project currently includes the Phase 1 backend foundation, Phase 2 database schema, Phase 3 JWT authentication, and Phase 4 assignment-scoped route and vehicle reads. It provides centralized configuration, SQLAlchemy models, Alembic migrations, an idempotent development seed script, authenticated APIs, a FastAPI database health check, and local MySQL and MQTT services. It does not include registration, tracking APIs, or an MQTT subscriber.
 
 ## Technology stack
 
@@ -24,10 +24,12 @@ app/
   db/base.py           SQLAlchemy DeclarativeBase
   db/session.py        Shared engine and SessionLocal factory
   models/              User, route, route-point, vehicle, assignment, and GPS tables
-  schemas/             Login, token, and safe user response schemas
-  repositories/        Reserved for data access logic
-  services/auth_service.py  Credential checks and token creation
-  api/v1/auth.py       Login and protected current-user routes
+  schemas/             Login, user, route, and safe vehicle response schemas
+  repositories/        Assignment-scoped database queries
+  services/            Authentication and assignment business rules
+  api/v1/auth.py       Login and authenticated profile routes
+  api/v1/me.py         Current user's assigned route and vehicle
+  api/v1/vehicles.py   Ownership-checked vehicle lookup by ID
   mqtt/                Reserved for MQTT integration
   main.py              FastAPI app, root endpoint, and database health check
 alembic/                Migration environment and versioned schema changes
@@ -138,6 +140,9 @@ The API is available at `http://127.0.0.1:8000`. Interactive API documentation i
 | GET | `/health` | Checks actual MySQL connectivity with `SELECT 1`; responds with HTTP 503 if unavailable |
 | POST | `/api/v1/auth/login` | Verify demo-user credentials and return an access token |
 | GET | `/api/v1/auth/me` | Return the authenticated user's safe profile (Bearer token required) |
+| GET | `/api/v1/me/route` | Return only the authenticated user's assigned route and ordered points |
+| GET | `/api/v1/me/vehicle` | Return only the authenticated user's assigned vehicle |
+| GET | `/api/v1/vehicles/{vehicle_id}` | Return a vehicle only when it belongs to the authenticated user |
 
 Test the endpoints from PowerShell:
 
@@ -154,7 +159,7 @@ Successful health response:
 
 ### Test authentication
 
-Run the automated authentication suite against an isolated in-memory SQLite database. It does not use or modify the development MySQL database:
+Run the automated authentication and assignment-authorization suite against an isolated in-memory SQLite database. It does not use or modify the development MySQL database:
 
 ```powershell
 python -m pytest -q
@@ -163,6 +168,8 @@ python -m pytest -q
 In Swagger, open `http://127.0.0.1:8000/docs`, call `POST /api/v1/auth/login` with a seeded user's email and the Phase 2 development demo password, then use **Authorize** and enter `Bearer <access_token>` before calling `GET /api/v1/auth/me`. In Postman, send the same login JSON, copy `access_token`, then select **Bearer Token** authorization for the `/me` request.
 
 Unknown emails and incorrect passwords both return HTTP 401 with the same message. A correct password for an inactive account returns HTTP 403. Missing, invalid, or expired tokens return HTTP 401 with `WWW-Authenticate: Bearer`.
+
+The `/me` endpoints derive ownership only from the verified JWT's database user. Supplying another `user_id`, `route_id`, or `vehicle_id` as query parameters does not change the result. The ID-based vehicle endpoint returns HTTP 403 when a vehicle belongs to a different user, and HTTP 404 when it does not exist. Users without assignments receive HTTP 404.
 
 ## Scope
 

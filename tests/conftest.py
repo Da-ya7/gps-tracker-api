@@ -1,4 +1,5 @@
 from collections.abc import Generator
+from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +13,7 @@ from sqlalchemy.pool import StaticPool
 from app.core.deps import get_db
 from app.db.base import Base
 from app.main import app
+from app.models import Assignment, Route, RoutePoint, User, Vehicle
 
 
 @compiles(DATETIME, "sqlite")
@@ -48,6 +50,103 @@ def session(test_engine: Engine) -> Generator[Session, None, None]:
     factory = sessionmaker(bind=test_engine, expire_on_commit=False)
     with factory() as db_session:
         yield db_session
+
+
+@pytest.fixture
+def assignment_data(session: Session) -> dict[str, dict[str, object]]:
+    users = {
+        "user1": User(
+            email="user1@example.com",
+            password_hash="unused-test-hash",
+            name="User One",
+        ),
+        "user2": User(
+            email="user2@example.com",
+            password_hash="unused-test-hash",
+            name="User Two",
+        ),
+        "user3": User(
+            email="user3@example.com",
+            password_hash="unused-test-hash",
+            name="User Three",
+        ),
+    }
+    routes = {
+        "A": Route(
+            name="Route A",
+            description="Test route A",
+            start_name="Start A",
+            end_name="End A",
+        ),
+        "B": Route(
+            name="Route B",
+            description="Test route B",
+            start_name="Start B",
+            end_name="End B",
+        ),
+    }
+    vehicles = {
+        "BUS-001": Vehicle(code="BUS-001", plate="TEST-001", mqtt_id="test-001"),
+        "BUS-002": Vehicle(code="BUS-002", plate="TEST-002", mqtt_id="test-002"),
+        "BUS-003": Vehicle(code="BUS-003", plate="TEST-003", mqtt_id="test-003"),
+    }
+    session.add_all([*users.values(), *routes.values(), *vehicles.values()])
+    session.flush()
+
+    route_points = [
+        RoutePoint(
+            route_id=routes["A"].id,
+            seq=3,
+            lat=Decimal("13.080000"),
+            lng=Decimal("80.270000"),
+        ),
+        RoutePoint(
+            route_id=routes["A"].id,
+            seq=1,
+            lat=Decimal("13.082700"),
+            lng=Decimal("80.270700"),
+        ),
+        RoutePoint(
+            route_id=routes["A"].id,
+            seq=2,
+            lat=Decimal("13.056900"),
+            lng=Decimal("80.242500"),
+        ),
+        RoutePoint(
+            route_id=routes["B"].id,
+            seq=2,
+            lat=Decimal("12.970000"),
+            lng=Decimal("80.250000"),
+        ),
+        RoutePoint(
+            route_id=routes["B"].id,
+            seq=1,
+            lat=Decimal("12.980000"),
+            lng=Decimal("80.260000"),
+        ),
+    ]
+    session.add_all(route_points)
+    session.add_all(
+        [
+            Assignment(
+                user=users["user1"],
+                route=routes["A"],
+                vehicle=vehicles["BUS-001"],
+            ),
+            Assignment(
+                user=users["user2"],
+                route=routes["B"],
+                vehicle=vehicles["BUS-002"],
+            ),
+            Assignment(
+                user=users["user3"],
+                route=routes["A"],
+                vehicle=vehicles["BUS-003"],
+            ),
+        ]
+    )
+    session.commit()
+    return {"users": users, "routes": routes, "vehicles": vehicles}
 
 
 @pytest.fixture
