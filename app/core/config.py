@@ -14,6 +14,10 @@ class Settings(BaseSettings):
     secret_key: SecretStr = Field(min_length=32)
     algorithm: Literal["HS256"] = "HS256"
     access_token_expire_minutes: int = Field(default=60, ge=1)
+    mqtt_username: str | None = None
+    mqtt_password: SecretStr | None = None
+    gps_ingest_api_key: SecretStr = Field(min_length=32)
+    gps_online_threshold_seconds: int = Field(default=60, ge=1)
 
     model_config = SettingsConfigDict(
         env_file=".env",

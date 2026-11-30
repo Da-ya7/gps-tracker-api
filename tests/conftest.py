@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import BigInteger, create_engine, event
 from sqlalchemy.dialects.mysql import DATETIME
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.compiler import compiles
@@ -12,7 +12,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.deps import get_db
 from app.db.base import Base
-from app.main import app
+import app.main as main_module
 from app.models import Assignment, Route, RoutePoint, User, Vehicle
 
 
@@ -23,6 +23,11 @@ def compile_mysql_datetime_for_sqlite(
     **kwargs: object,
 ) -> str:
     return "DATETIME"
+
+
+@compiles(BigInteger, "sqlite")
+def compile_bigint_for_sqlite(element: BigInteger, compiler: object, **kwargs: object) -> str:
+    return "INTEGER"
 
 
 @pytest.fixture
@@ -150,11 +155,27 @@ def assignment_data(session: Session) -> dict[str, dict[str, object]]:
 
 
 @pytest.fixture
-def client(session: Session) -> Generator[TestClient, None, None]:
+def client(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[TestClient, None, None]:
+    class DisabledMQTTSubscriber:
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+    monkeypatch.setattr(
+        main_module,
+        "MQTTGPSSubscriber",
+        DisabledMQTTSubscriber,
+    )
+
     def override_get_db() -> Generator[Session, None, None]:
         yield session
 
-    app.dependency_overrides[get_db] = override_get_db
-    with TestClient(app) as test_client:
+    main_module.app.dependency_overrides[get_db] = override_get_db
+    with TestClient(main_module.app) as test_client:
         yield test_client
-    app.dependency_overrides.clear()
+    main_module.app.dependency_overrides.clear()
