@@ -35,6 +35,7 @@ app/
   main.py              FastAPI app, root endpoint, and database health check
 alembic/                Migration environment and versioned schema changes
 scripts/seed.py         Idempotent development data setup
+scripts/gps_simulator.py Simulates assigned vehicles and publishes route GPS
 mosquitto/              Local broker configuration
 ```
 
@@ -135,6 +136,27 @@ The subscriber connects during FastAPI startup, subscribes to `vehicles/+/gps`, 
 
 GPS timestamps must include a timezone. The API normalizes them to UTC, stores naive UTC values in MySQL `DATETIME(3)`, and rejects timestamps more than five minutes in the future. Convert stored `DATETIME` values back to UTC when returning them to clients.
 
+### GPS simulator
+
+The simulator reads vehicle assignments and their route points from MySQL, orders points by `route_points.seq`, and skips vehicles whose assigned route has fewer than two usable points. It interpolates along route segments using elapsed time and a configurable speed in km/h; it does not invent coordinates. Each vehicle runs in its own worker and publishes the Phase 5 payload to `vehicles/{vehicle_code}/gps`.
+
+Defaults are a two-second publish interval and a speed range of 15–45 km/h. Override them with `GPS_SIMULATOR_PUBLISH_INTERVAL_SECONDS`, `GPS_SIMULATOR_MIN_SPEED_KMH`, and `GPS_SIMULATOR_MAX_SPEED_KMH`. To run only selected vehicles, set `GPS_SIMULATOR_VEHICLES=BUS-001,BUS-002`. Database read failures are retried with a capped backoff; Paho automatically retries MQTT connections.
+
+Run locally after applying migrations and seeding assigned routes:
+
+```powershell
+python -m scripts.gps_simulator
+```
+
+For Docker, the simulator Compose service is opt-in. It reuses `.env` database credentials while overriding the database host to the internal `mysql` service and the broker host to `mosquitto`. Compose waits for MySQL's health check, and the simulator also retries database errors:
+
+```powershell
+docker compose --profile simulator up --build -d gps-simulator
+docker compose --profile simulator logs -f gps-simulator
+```
+
+Stop it with `docker compose --profile simulator stop gps-simulator` or stop the whole Compose project with `docker compose down`.
+
 ## Run FastAPI locally
 
 With the virtual environment activated and Docker services running:
@@ -175,7 +197,7 @@ Successful health response:
 
 ### Test authentication
 
-Run the automated authentication, assignment, GPS, REST, and MQTT callback suite against an isolated in-memory SQLite database. It does not use or modify the development MySQL database:
+Run the automated authentication, assignment, GPS, REST, MQTT, and simulator suite against an isolated in-memory SQLite database. It does not use or modify the development MySQL database:
 
 ```powershell
 python -m pytest -q
@@ -212,6 +234,15 @@ $payload = "{`"vehicle_id`":`"BUS-001`",`"lat`":13.0827,`"lng`":80.2707,`"speed`
 docker run --rm --network gps-tracker-api_default eclipse-mosquitto:2 `
   mosquitto_pub -h mosquitto -t vehicles/BUS-001/gps -m $payload
 ```
+
+To watch five simulator messages in another PowerShell window:
+
+```powershell
+docker run --rm --network gps-tracker-api_default eclipse-mosquitto:2 `
+  mosquitto_sub -h mosquitto -t "vehicles/+/gps" -v -C 5
+```
+
+If running the simulator locally instead of through Compose, use the local broker host from `.env` (`127.0.0.1`). Inspect simulator errors with `docker compose --profile simulator logs -f gps-simulator`; a missing-table error means migrations and seed data must be applied to the configured database first.
 
 After logging in and setting `$headers` to the Bearer token, test assigned location and history:
 

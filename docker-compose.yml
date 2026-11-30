@@ -30,6 +30,28 @@ services:
       - mosquitto_data:/mosquitto/data
       - mosquitto_logs:/mosquitto/log
 
+  gps-simulator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: gps_simulator
+    restart: on-failure
+    profiles:
+      - simulator
+    env_file:
+      - .env
+    environment:
+      DATABASE_HOST_OVERRIDE: mysql
+      DATABASE_PORT_OVERRIDE: 3306
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: 1883
+    depends_on:
+      mysql:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+    command: ["python", "-m", "scripts.gps_simulator"]
+
 volumes:
   mysql_data:
   mosquitto_data:
