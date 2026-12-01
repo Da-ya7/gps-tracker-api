@@ -1,6 +1,7 @@
 import json
 import logging
 import threading
+from collections.abc import Callable
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -120,6 +121,62 @@ def test_gps_message_matches_phase_five_topic_and_schema() -> None:
     assert parsed.lng == 80.2707
     assert parsed.speed == 40.5
     assert parsed.timestamp.tzinfo is not None
+
+
+def test_sigterm_requests_graceful_simulator_shutdown(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    handlers: dict[int, Callable[[int, object], None]] = {}
+
+    def capture_handler(
+        signum: int,
+        handler: Callable[[int, object], None],
+    ) -> None:
+        handlers[signum] = handler
+
+    monkeypatch.setattr(
+        simulator.signal,
+        "signal",
+        capture_handler,
+    )
+    stop_event = threading.Event()
+
+    simulator._install_termination_handler(stop_event)
+
+    with caplog.at_level(logging.INFO):
+        handlers[simulator.signal.SIGTERM](simulator.signal.SIGTERM, None)
+
+    assert stop_event.is_set()
+    assert "stopping GPS simulator" in caplog.text
+
+
+def test_simulator_does_not_log_gps_coordinates(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    stop_event = threading.Event()
+
+    class _Publisher:
+        def publish(self, topic: str, payload: str) -> bool:
+            stop_event.set()
+            return True
+
+    simulation = simulator.VehicleSimulation(
+        "BUS-001",
+        (Coordinate(13.0827, 80.2707), Coordinate(13.0569, 80.2425)),
+    )
+    with caplog.at_level(logging.DEBUG):
+        simulator.simulate_vehicle(
+            simulation,
+            _Publisher(),
+            stop_event,
+            publish_interval_seconds=1,
+            minimum_speed_kmh=40,
+            maximum_speed_kmh=40,
+        )
+
+    assert "Published GPS for BUS-001 at " not in caplog.text
+    assert "Published GPS update for vehicle BUS-001" in caplog.text
 
 
 def test_message_rejects_timezone_naive_timestamp() -> None:

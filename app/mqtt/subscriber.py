@@ -51,6 +51,7 @@ class MQTTGPSSubscriber:
         self._client.reconnect_delay_set(min_delay=1, max_delay=60)
         self._state_lock = threading.Lock()
         self._started = False
+        self._connected = threading.Event()
 
         username = settings.mqtt_username
         password = (
@@ -60,6 +61,11 @@ class MQTTGPSSubscriber:
         )
         if username:
             self._client.username_pw_set(username, password or None)
+        if settings.mqtt_tls_ca_cert:
+            self._client.tls_set(ca_certs=settings.mqtt_tls_ca_cert)
+
+    def is_connected(self) -> bool:
+        return self._connected.is_set() and self._client.is_connected()
 
     def start(self) -> None:
         with self._state_lock:
@@ -96,10 +102,11 @@ class MQTTGPSSubscriber:
             logger.exception("Error disconnecting the MQTT subscriber")
         finally:
             self._client.loop_stop()
+            self._connected.clear()
             logger.info("MQTT subscriber stopped")
 
-    @staticmethod
     def _on_connect(
+        self,
         client: mqtt.Client,
         userdata: object,
         flags: object,
@@ -107,28 +114,35 @@ class MQTTGPSSubscriber:
         properties: object | None,
     ) -> None:
         if reason_code != 0:
+            self._connected.clear()
             logger.warning("MQTT connection was rejected: %s", reason_code)
             return
 
         result, _message_id = client.subscribe("vehicles/+/gps", qos=1)
         if result != mqtt.MQTT_ERR_SUCCESS:
+            self._connected.clear()
             logger.error("Could not subscribe to GPS topics: result=%s", result)
             return
+        self._connected.set()
+        logger.info("MQTT subscriber connected")
         logger.info("Subscribed to MQTT topic vehicles/+/gps")
 
-    @staticmethod
     def _on_disconnect(
+        self,
         client: mqtt.Client,
         userdata: object,
         disconnect_flags: object,
         reason_code: object,
         properties: object | None,
     ) -> None:
+        self._connected.clear()
         if reason_code != 0:
             logger.warning(
                 "MQTT connection lost (%s); Paho will attempt to reconnect",
                 reason_code,
             )
+        else:
+            logger.info("MQTT subscriber disconnected")
 
     @staticmethod
     def _on_message(
@@ -152,9 +166,12 @@ class MQTTGPSSubscriber:
             ValidationError,
             ValueError,
         ) as error:
-            logger.warning("Rejected malformed GPS MQTT message: %s", error)
-        except UnknownVehicleError as error:
-            logger.warning("Rejected GPS MQTT message for unknown vehicle: %s", error)
+            logger.warning(
+                "Rejected malformed GPS MQTT message (%s)",
+                type(error).__name__,
+            )
+        except UnknownVehicleError:
+            logger.warning("Rejected GPS MQTT message for unknown vehicle")
         except SQLAlchemyError:
             logger.exception("Database error while processing GPS MQTT message")
         except Exception:

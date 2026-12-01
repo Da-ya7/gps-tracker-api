@@ -1,6 +1,7 @@
 import json
 import logging
 import math
+import signal
 import threading
 import time
 from dataclasses import dataclass, field
@@ -286,6 +287,8 @@ class MQTTPublisher:
         )
         if username:
             self._client.username_pw_set(username, password or None)
+        if settings.mqtt_tls_ca_cert:
+            self._client.tls_set(ca_certs=settings.mqtt_tls_ca_cert)
 
     def start(self, stop_event: threading.Event) -> bool:
         while not stop_event.is_set():
@@ -423,11 +426,9 @@ def simulate_vehicle(
         )
 
         if publisher.publish(topic, payload):
-            logger.info(
-                "Published GPS for %s at %.6f, %.6f (%.2f km/h)",
+            logger.debug(
+                "Published GPS update for vehicle %s (%.2f km/h)",
                 simulation.vehicle_code,
-                position.latitude,
-                position.longitude,
                 speed_kmh,
             )
 
@@ -491,12 +492,21 @@ def start_vehicle_workers(
     return workers
 
 
+def _install_termination_handler(stop_event: threading.Event) -> None:
+    def handle_termination(signum: int, _frame: object) -> None:
+        logger.info("Received shutdown signal %s; stopping GPS simulator", signum)
+        stop_event.set()
+
+    signal.signal(signal.SIGTERM, handle_termination)
+
+
 def main() -> int:
     logging.basicConfig(
-        level=logging.INFO,
+        level=getattr(logging, settings.log_level),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     stop_event = threading.Event()
+    _install_termination_handler(stop_event)
     publisher: MQTTPublisher | None = None
     workers: list[threading.Thread] = []
 

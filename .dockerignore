@@ -4,6 +4,10 @@
 .git/
 .pytest_cache/
 venv/
+.venv/
 **/__pycache__/
 **/*.pyc
 tests/
+secrets/
+backups/
+*.sql

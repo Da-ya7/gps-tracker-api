@@ -1,7 +1,8 @@
-venv/
-.venv/
 __pycache__/
 .env
+.env.*
+!.env.example
+!.env.production.example
 *.py[cod]
 .pytest_cache/
 .idea/
@@ -10,3 +11,5 @@ __pycache__/
 *.swo
 Thumbs.db
 .DS_Store
+secrets/
+backups/

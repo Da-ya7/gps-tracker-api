@@ -1,0 +1,3 @@
+user gps_backend
+topic readwrite vehicles/+/gps
+topic write _health/check

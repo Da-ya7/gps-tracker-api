@@ -1,4 +1,5 @@
 import json
+import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -101,18 +102,29 @@ def test_mqtt_callback_rejects_unknown_vehicle_without_raising(
 def test_mqtt_callback_rejects_malformed_message_without_raising(
     test_engine,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     session_factory = sessionmaker(bind=test_engine, expire_on_commit=False)
     monkeypatch.setattr(subscriber_module, "SessionLocal", session_factory)
     message = SimpleNamespace(
         topic="vehicles/BUS-001/gps",
-        payload=b"not-json",
+        payload=json.dumps(
+            {
+                "vehicle_id": "BUS-001",
+                "lat": "PRIVATE_COORDINATE_SENTINEL",
+                "lng": 80.2707,
+                "speed": 40.5,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+        ).encode(),
     )
 
-    MQTTGPSSubscriber._on_message(Mock(), None, message)
+    with caplog.at_level(logging.WARNING):
+        MQTTGPSSubscriber._on_message(Mock(), None, message)
 
     with session_factory() as session:
         assert session.scalar(select(func.count()).select_from(GPSHistory)) == 0
+    assert "PRIVATE_COORDINATE_SENTINEL" not in caplog.text
 
 
 def test_subscriber_start_and_stop_are_idempotent(

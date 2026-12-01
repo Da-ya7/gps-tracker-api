@@ -1,0 +1,143 @@
+x-backend-environment: &backend-environment
+  APP_NAME: ${APP_NAME:-GPS Vehicle Tracking API}
+  APP_ENV: production
+  DEBUG: ${DEBUG:-false}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?Set CORS_ALLOWED_ORIGINS in .env.production}
+  DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env.production}
+  MYSQL_DATABASE: ${MYSQL_DATABASE:?Set MYSQL_DATABASE in .env.production}
+  MYSQL_USER: ${MYSQL_USER:?Set MYSQL_USER in .env.production}
+  MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env.production}
+  SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env.production}
+  ALGORITHM: ${ALGORITHM:-HS256}
+  ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+  GPS_INGEST_API_KEY: ${GPS_INGEST_API_KEY:?Set GPS_INGEST_API_KEY in .env.production}
+  GPS_ONLINE_THRESHOLD_SECONDS: ${GPS_ONLINE_THRESHOLD_SECONDS:-60}
+  MQTT_USERNAME: ${MQTT_USERNAME:?Set MQTT_USERNAME in .env.production}
+  MQTT_PASSWORD: ${MQTT_PASSWORD:?Set MQTT_PASSWORD in .env.production}
+  MQTT_TLS_CA_CERT: /run/secrets/mqtt_ca_cert
+  GPS_SIMULATOR_PUBLISH_INTERVAL_SECONDS: ${GPS_SIMULATOR_PUBLISH_INTERVAL_SECONDS:-2}
+  GPS_SIMULATOR_MIN_SPEED_KMH: ${GPS_SIMULATOR_MIN_SPEED_KMH:-15}
+  GPS_SIMULATOR_MAX_SPEED_KMH: ${GPS_SIMULATOR_MAX_SPEED_KMH:-45}
+  GPS_SIMULATOR_VEHICLES: ${GPS_SIMULATOR_VEHICLES:-}
+  GPS_SIMULATOR_DATABASE_RETRY_SECONDS: ${GPS_SIMULATOR_DATABASE_RETRY_SECONDS:-5}
+
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?Set MYSQL_DATABASE in .env.production}
+      MYSQL_USER: ${MYSQL_USER:?Set MYSQL_USER in .env.production}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env.production}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env.production}
+    volumes:
+      - mysql_prod_data:/var/lib/mysql
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "case \"$${MYSQL_ROOT_PASSWORD}\" in *replace_with*|*change_me*|*changeme*|*example*|*your_*) exit 1;; esac; test $${#MYSQL_ROOT_PASSWORD} -ge 24 && test \"$$(printf '%s' \"$${MYSQL_ROOT_PASSWORD}\" | fold -w1 | sort -u | wc -l)\" -ge 12 && MYSQL_PWD=\"$${MYSQL_ROOT_PASSWORD}\" mysqladmin ping -h 127.0.0.1 -uroot --silent",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    stop_grace_period: 1m
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    environment:
+      MQTT_USERNAME: ${MQTT_USERNAME:?Set MQTT_USERNAME in .env.production}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?Set MQTT_PASSWORD in .env.production}
+    ports:
+      - "${MQTT_BIND_HOST:-0.0.0.0}:8883:8883"
+    volumes:
+      - ./mosquitto/mosquitto.prod.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto/acl.prod:/mosquitto/config/acl:ro
+      - mosquitto_prod_data:/mosquitto/data
+      - mosquitto_prod_logs:/mosquitto/log
+    secrets:
+      - mqtt_password_file
+      - mqtt_server_cert
+      - mqtt_server_key
+      - mqtt_ca_cert
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "mosquitto_pub -h mosquitto -p 8883 --cafile /run/secrets/mqtt_ca_cert -u \"$${MQTT_USERNAME}\" -P \"$${MQTT_PASSWORD}\" -t _health/check -m ready -q 0",
+        ]
+      interval: 20s
+      timeout: 8s
+      retries: 5
+      start_period: 15s
+    stop_grace_period: 30s
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: gps-tracker-api:${IMAGE_TAG:-production}
+    restart: unless-stopped
+    environment:
+      <<: *backend-environment
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: 8883
+    ports:
+      - "${API_BIND_HOST:-127.0.0.1}:${API_PORT:-8000}:8000"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      mosquitto:
+        condition: service_healthy
+    secrets:
+      - mqtt_ca_cert
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=4)",
+        ]
+      interval: 20s
+      timeout: 6s
+      retries: 5
+      start_period: 30s
+    stop_grace_period: 30s
+
+  gps-simulator:
+    image: gps-tracker-api:${IMAGE_TAG:-production}
+    restart: on-failure
+    profiles:
+      - simulator
+    environment:
+      <<: *backend-environment
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: 8883
+    command: ["python", "-m", "scripts.gps_simulator"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      mosquitto:
+        condition: service_healthy
+    secrets:
+      - mqtt_ca_cert
+    stop_grace_period: 30s
+
+volumes:
+  mysql_prod_data:
+  mosquitto_prod_data:
+  mosquitto_prod_logs:
+
+secrets:
+  mqtt_password_file:
+    file: ${MOSQUITTO_PASSWORD_FILE:?Set MOSQUITTO_PASSWORD_FILE in .env.production}
+  mqtt_server_cert:
+    file: ${MQTT_SERVER_CERT_FILE:?Set MQTT_SERVER_CERT_FILE in .env.production}
+  mqtt_server_key:
+    file: ${MQTT_SERVER_KEY_FILE:?Set MQTT_SERVER_KEY_FILE in .env.production}
+  mqtt_ca_cert:
+    file: ${MQTT_CA_CERT_FILE:?Set MQTT_CA_CERT_FILE in .env.production}

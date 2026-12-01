@@ -32,14 +32,14 @@ app/
   api/v1/vehicles.py   Ownership-checked vehicle lookup by ID
   api/v1/gps.py        API-key-protected REST GPS ingestion
   mqtt/subscriber.py   MQTT lifecycle, topic validation, and ingestion
-  main.py              FastAPI app, root endpoint, and database health check
+  main.py              FastAPI app, lifecycle, logging, and health endpoints
 alembic/                Migration environment and versioned schema changes
 scripts/seed.py         Idempotent development data setup
 scripts/gps_simulator.py Simulates assigned vehicles and publishes route GPS
 mosquitto/              Local broker configuration
 ```
 
-The health endpoint runs `SELECT 1` using the shared SQLAlchemy engine. The engine enables `pool_pre_ping` to detect stale pooled connections and recycles connections after 30 minutes.
+The readiness endpoint checks MySQL with `SELECT 1` and verifies the MQTT subscriber is connected. The liveness endpoint checks only that the API process responds. The shared SQLAlchemy engine enables `pool_pre_ping` to detect stale pooled connections and recycles connections after 30 minutes.
 
 ## Database schema and migrations
 
@@ -89,22 +89,27 @@ Install dependencies:
 
 ```powershell
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 ```
 
 The repository's `.env` contains local-only development values and is ignored by Git. To set up another environment, copy `.env.example` to `.env` and replace the placeholder values. Keep real credentials out of source control.
 
-Set `SECRET_KEY` and `GPS_INGEST_API_KEY` to separate cryptographically random values of at least 32 characters before starting the API. Set `SEED_DEMO_PASSWORD` to a unique local password before creating demo users. `ALGORITHM` is restricted to `HS256`, and `ACCESS_TOKEN_EXPIRE_MINUTES` defaults to 60. `GPS_ONLINE_THRESHOLD_SECONDS` defaults to 60. Never reuse database credentials as either key.
+The production template is `.env.production.example`. Copy it to the ignored `.env.production`, replace every placeholder, and provide the certificate/password files it references. Production mode fails startup if required secrets, TLS, database credentials, or CORS origins are invalid. Do not copy the development `.env` into production.
+
+Set `SECRET_KEY` and `GPS_INGEST_API_KEY` to separate cryptographically random values of at least 32 characters before starting the API. Set `SEED_DEMO_PASSWORD` to a unique local password before creating demo users. `ALGORITHM` is restricted to `HS256`; access tokens last no more than 60 minutes. Never reuse database credentials as either key.
 
 | Variable | Purpose |
 |---|---|
-| `APP_NAME`, `APP_ENV` | API title and environment label |
+| `APP_NAME`, `APP_ENV` | API title and `development`, `test`, or `production` mode |
+| `DEBUG`, `LOG_LEVEL` | Debug responses and application log verbosity; production rejects debug mode |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated browser origins; production requires explicit HTTPS origins |
 | `DATABASE_URL` | SQLAlchemy database connection, including credentials |
-| `DATABASE_HOST_OVERRIDE`, `DATABASE_PORT_OVERRIDE` | Optional SQLAlchemy URL overrides; Compose sets these for container networking |
 | `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `MYSQL_PORT` | MySQL container setup; use development-only values locally |
+| `DATABASE_HOST_OVERRIDE`, `DATABASE_PORT_OVERRIDE` | Optional SQLAlchemy URL overrides; Compose sets these for container networking |
 | `SECRET_KEY`, `ALGORITHM`, `ACCESS_TOKEN_EXPIRE_MINUTES` | JWT signing configuration; algorithm is restricted to HS256 |
 | `SEED_DEMO_PASSWORD` | Local seed-account password; required only when the seed script creates users |
-| `MQTT_BROKER_HOST`, `MQTT_BROKER_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD` | MQTT broker address and optional local-development credentials |
+| `MQTT_BROKER_HOST`, `MQTT_BROKER_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD` | MQTT address and credentials; required in production |
+| `MQTT_TLS_CA_CERT` | CA certificate path for verifying the MQTT broker's TLS certificate |
 | `GPS_INGEST_API_KEY` | Separate API key for REST GPS ingestion |
 | `GPS_ONLINE_THRESHOLD_SECONDS` | Age limit for reporting a latest location as online |
 | `GPS_SIMULATOR_PUBLISH_INTERVAL_SECONDS` | Simulator interval per vehicle; defaults to 2 seconds |
@@ -158,6 +163,8 @@ The simulator reads vehicle assignments and their route points from MySQL, order
 
 Defaults are a two-second publish interval and a speed range of 15–45 km/h. Override them with `GPS_SIMULATOR_PUBLISH_INTERVAL_SECONDS`, `GPS_SIMULATOR_MIN_SPEED_KMH`, and `GPS_SIMULATOR_MAX_SPEED_KMH`. To run only selected vehicles, set `GPS_SIMULATOR_VEHICLES=BUS-001,BUS-002`. Database read failures are retried with a capped backoff; Paho automatically retries MQTT connections.
 
+The simulator shuts down cleanly on Ctrl+C and Docker's SIGTERM signal, stopping its worker threads and MQTT client before disposing the database engine. Successful per-vehicle GPS logs omit coordinates.
+
 Run locally after applying migrations and seeding assigned routes:
 
 ```powershell
@@ -188,7 +195,8 @@ The API is available at `http://127.0.0.1:8000`. Interactive API documentation i
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/` | Basic application status |
-| GET | `/health` | Checks actual MySQL connectivity with `SELECT 1`; responds with HTTP 503 if unavailable |
+| GET | `/health/live` | API process liveness; does not depend on MySQL or MQTT |
+| GET | `/health`, `/health/ready` | Readiness; checks MySQL and MQTT and responds HTTP 503 if either is unavailable |
 | POST | `/api/v1/auth/login` | Verify demo-user credentials and return an access token |
 | GET | `/api/v1/auth/me` | Return the authenticated user's safe profile (Bearer token required) |
 | GET | `/api/v1/me/route` | Return only the authenticated user's assigned route and ordered points |
@@ -208,8 +216,10 @@ Invoke-RestMethod http://127.0.0.1:8000/health
 Successful health response:
 
 ```json
-{"status":"healthy","database":"connected"}
+{"status":"healthy","database":"connected","mqtt":"connected"}
 ```
+
+The liveness endpoint returns `{"status":"alive"}` even while a dependency is down. Production disables `/docs`, `/redoc`, and `/openapi.json`.
 
 ### Test authentication
 
@@ -277,14 +287,119 @@ The REST ingest endpoint uses a separate `GPS_INGEST_API_KEY`, not a user JWT. A
 
 The current-location status is calculated dynamically: a location no older than `GPS_ONLINE_THRESHOLD_SECONDS` is online; older or absent locations are offline. History queries are restricted by the authenticated user's assignment, accept optional timezone-aware `from`/`to`, and use SQL filtering, timestamp ordering, and `limit`/`offset` pagination.
 
+## Production deployment preparation
+
+This repository contains a production Compose template; it has not been deployed to a hosting provider. A production rollout still needs a real DNS name, an HTTPS reverse proxy or managed ingress, production secrets, TLS certificates, and an approved process to provision users and assignments. Do not treat the development Compose file or the demo seed script as production deployment instructions.
+
+### Suggested host and network
+
+- Start with a supported Linux server, at least 2 vCPUs and 4 GB RAM, SSD-backed storage, Docker Engine, and the Docker Compose plugin. Size MySQL storage and CPU for actual GPS message volume and retention requirements; these are starting suggestions, not a capacity guarantee.
+- Put the API behind an HTTPS reverse proxy or managed ingress. Production Compose binds the API to `127.0.0.1` on the host; it is not exposed as public plain HTTP.
+- Production MQTT listens on TLS port `8883`. The TLS server certificate must include `mosquitto` in its Subject Alternative Names for the internal health check, as well as the public broker DNS name used by devices.
+- MySQL is not published to a host port. Use the `gps_user` application account, not the MySQL root account, for application queries.
+
+### Production environment and secrets
+
+Copy the safe template, then inject real values from a secrets manager or a securely permissioned deployment environment:
+
+```powershell
+Copy-Item .env.production.example .env.production
+```
+
+Set separate cryptographically random `SECRET_KEY` and `GPS_INGEST_API_KEY` values (at least 32 characters), a unique MySQL application password and root password, and a strong MQTT password. `DATABASE_URL` must use the same MySQL username/password/database as `MYSQL_USER`, `MYSQL_PASSWORD`, and `MYSQL_DATABASE`; URL-encode reserved characters in the URL password. `CORS_ALLOWED_ORIGINS` must contain the exact HTTPS frontend origins, separated by commas. Never use wildcard origins.
+
+The MQTT password file, CA certificate, TLS server certificate, and private key are external files referenced by `.env.production`. Create the password file interactively so the password is not placed in command arguments:
+
+```powershell
+New-Item -ItemType Directory -Force .\secrets | Out-Null
+$secretDirectory = (Resolve-Path .\secrets).Path
+docker run --rm -it --mount "type=bind,source=$secretDirectory,target=/secrets" eclipse-mosquitto:2 mosquitto_passwd -c /secrets/mosquitto.passwd gps_backend
+```
+
+Enter the same strong MQTT password used as `MQTT_PASSWORD` in `.env.production`. The Mosquitto password file must contain the `gps_backend` user; `mosquitto/acl.prod` grants that service identity access to GPS topics and the broker health topic. Keep the private key and password file readable by the Mosquitto container but not world-readable on the host. The Compose secrets are mounted read-only into the relevant containers.
+
+`MQTT_USERNAME` / `MQTT_PASSWORD` are service credentials shared by the API subscriber and simulator. This is stronger than anonymous MQTT, but it is not per-vehicle identity. A shared `GPS_INGEST_API_KEY` is also not sufficient authentication for production GPS devices. Use a device identity and credential design, rotation/revocation, and rate limiting before onboarding real vehicles.
+
+### Build, migrate, and start production services
+
+Run these commands only after `.env.production` and the referenced secret/certificate files are in place:
+
+```powershell
+docker compose --env-file .env.production -f docker-compose.prod.yml config --quiet
+docker compose --env-file .env.production -f docker-compose.prod.yml build api
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d mysql mosquitto
+docker compose --env-file .env.production -f docker-compose.prod.yml run --rm api alembic upgrade head
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d api
+```
+
+The first command validates Compose interpolation and YAML; it does not prove that the credentials or certificates work. The MySQL health check rejects the template root-password placeholder and requires a long, varied password before reporting healthy. Mosquitto checks authenticated TLS publishing. API startup waits for both services to be healthy, and `/health/ready` remains unhealthy until both dependencies connect. Migrations are a deliberate one-off operation; they are not automatically run by the API container. Do not run `python -m scripts.seed` in production: it creates demo data, and this repository does not yet include a secure production user/assignment provisioning command.
+
+To run the simulator as an optional production container:
+
+```powershell
+docker compose --env-file .env.production -f docker-compose.prod.yml --profile simulator up -d gps-simulator
+```
+
+The API container uses one Uvicorn worker because the MQTT subscriber currently uses a fixed client ID; scaling API replicas requires revisiting subscriber identity and message fan-out first.
+
+### Health, logs, restart, and updates
+
+```powershell
+docker compose --env-file .env.production -f docker-compose.prod.yml ps
+Invoke-RestMethod http://127.0.0.1:8000/health/live
+Invoke-RestMethod http://127.0.0.1:8000/health/ready
+docker compose --env-file .env.production -f docker-compose.prod.yml logs --tail 200 api mysql mosquitto
+docker compose --env-file .env.production -f docker-compose.prod.yml restart api
+```
+
+Liveness should return `{"status":"alive"}`. Readiness should return HTTP 200 with both database and MQTT connected; otherwise it returns HTTP 503 and identifies which dependency is unavailable. Logs go to container stdout/stderr. Do not enable SQL echo or log request headers/bodies in production.
+
+Before an update, take and verify a backup, build/tag the new image, review migrations, and apply them once before replacing the API container. The named database and broker volumes are persistent. `docker compose down` preserves them; **do not use `docker compose down -v` on production data**. Keep the prior image tag and a tested backup for rollback.
+
+### Migration status and database backup/restore
+
+```powershell
+docker compose --env-file .env.production -f docker-compose.prod.yml run --rm api alembic current
+docker compose --env-file .env.production -f docker-compose.prod.yml run --rm api alembic history
+```
+
+Create a timestamped backup using MySQL's consistent InnoDB snapshot option. The dump is copied to the ignored `backups` folder; protect it as sensitive production data and encrypt it at rest and in transit:
+
+```powershell
+$backupDirectory = Join-Path (Get-Location) "backups"
+New-Item -ItemType Directory -Force $backupDirectory | Out-Null
+$backupFile = Join-Path $backupDirectory ("gps_tracker_{0}.sql" -f (Get-Date -Format "yyyyMMdd_HHmmss"))
+docker compose --env-file .env.production -f docker-compose.prod.yml exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump --single-transaction --routines --triggers --no-tablespaces -uroot "$MYSQL_DATABASE" > /tmp/gps_tracker_backup.sql'
+if ($LASTEXITCODE -ne 0) { throw "MySQL backup failed" }
+docker compose --env-file .env.production -f docker-compose.prod.yml cp mysql:/tmp/gps_tracker_backup.sql $backupFile
+if ($LASTEXITCODE -ne 0) { throw "Copying the MySQL backup failed" }
+```
+
+Restore into a **new, empty recovery database**, not over the live database. Choose a unique recovery name and verify its tables and data before planning a controlled recovery:
+
+```powershell
+$backupFile = "D:\secure-backups\gps_tracker_YYYYMMDD_HHMMSS.sql"
+docker compose --env-file .env.production -f docker-compose.prod.yml cp $backupFile mysql:/tmp/gps_tracker_restore.sql
+if ($LASTEXITCODE -ne 0) { throw "Copying the backup into MySQL failed" }
+docker compose --env-file .env.production -f docker-compose.prod.yml exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "CREATE DATABASE gps_tracker_recovery_20261201 CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"'
+if ($LASTEXITCODE -ne 0) { throw "Creating the recovery database failed; choose a new empty name" }
+docker compose --env-file .env.production -f docker-compose.prod.yml exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot gps_tracker_recovery_20261201 < /tmp/gps_tracker_restore.sql'
+if ($LASTEXITCODE -ne 0) { throw "Restoring the backup failed" }
+docker compose --env-file .env.production -f docker-compose.prod.yml exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "SHOW TABLES FROM gps_tracker_recovery_20261201"'
+```
+
+The recovery command creates a new database and does not drop or overwrite an existing one. Practice backup and restore on a disposable test instance, and verify that the dump is readable before relying on it.
+
 ## Scope
 
 Registration, refresh tokens, logout/revocation, live WebSockets, analytics, notifications, and route-deviation detection are not implemented.
 
 ## Known limitations
 
-- Docker Compose starts MySQL and Mosquitto, plus the optional simulator; FastAPI is started separately with Uvicorn.
-- Anonymous MQTT access is enabled only for local development. Production needs broker authentication, topic ACLs, TLS, and managed secrets.
+- The default development Compose file starts MySQL and Mosquitto, plus the optional simulator; FastAPI is started separately with Uvicorn. A production template is provided separately, but has not been deployed.
+- The production template expects externally provided secrets and certificates, and the host still needs an HTTPS ingress/reverse proxy.
 - GPS REST ingestion uses one shared API key rather than individual device credentials. Protect and rotate it like a secret.
+- MQTT API and simulator use a shared service identity; individual vehicle credentials and per-device revocation are not implemented.
 - Access tokens are stateless; logout, refresh tokens, and token revocation are not implemented.
-- The default automated suite uses in-memory SQLite. MySQL and broker integration checks require separate test resources and should never target a database containing real user data.
+- There is no secure production user/assignment provisioning workflow. The seed script is for development only.
+- The default automated suite uses in-memory SQLite. MySQL, TLS certificate, broker restart, backup/restore, and hosting-provider checks require separate test resources and were not all exercised here.
