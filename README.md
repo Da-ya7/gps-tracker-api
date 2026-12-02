@@ -504,21 +504,20 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 ### 4. Start MySQL and the MQTT broker
 
 ```bash
-docker compose up -d
+docker compose up -d mysql mosquitto
 docker compose ps          # wait until mysql is "healthy"
 ```
 
 ### 5. Create the tables (migrations)
 
 ```bash
-alembic upgrade head
-alembic current            # → 7c91e43a2d10 (head)
+docker compose run --rm api alembic upgrade head
 ```
 
 ### 6. Seed demo data
 
 ```bash
-python -m scripts.seed
+docker compose run --rm api python -m scripts.seed
 ```
 
 Creates 3 users, 2 routes (Chennai), 3 vehicles and their assignments:
@@ -532,6 +531,15 @@ Creates 3 users, 2 routes (Chennai), 3 vehicles and their assignments:
 Password for all three: the `SEED_DEMO_PASSWORD` you set in `.env`.
 
 ### 7. Run the API
+
+Start the backend container:
+
+```bash
+docker compose up --build -d api
+docker compose ps           # wait until api is "healthy"
+```
+
+Or, to run the API on your machine instead:
 
 ```bash
 uvicorn app.main:app --reload
@@ -615,10 +623,10 @@ Covers: authentication, signup and validation, authorization (cross-user access)
 
 | File | What it runs |
 |---|---|
-| `docker-compose.yml` | MySQL 8 + Mosquitto (anonymous, local only) + opt-in `gps-simulator` (`--profile simulator`) |
+| `docker-compose.yml` | API + MySQL 8 + Mosquitto (anonymous, local only) + opt-in `gps-simulator` (`--profile simulator`) |
 | `docker-compose.prod.yml` | Hardened template: API + MySQL + Mosquitto over TLS with authentication and ACLs |
 
-For local development the API runs with `uvicorn` on your machine against the Compose services. The `Dockerfile` (multi-stage, non-root user, single worker because the MQTT subscriber must run once) is what the production template builds.
+The development Compose stack builds the API from the multi-stage `Dockerfile` and runs it as a non-root user with a single worker, because the MQTT subscriber must run once. The API is available at <http://127.0.0.1:8000>; migrations must be applied before use. You can also run the API locally with `uvicorn` against the Compose services.
 
 ```bash
 docker compose down            # stop, keep data

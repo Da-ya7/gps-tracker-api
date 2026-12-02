@@ -30,6 +30,39 @@ services:
       - mosquitto_data:/mosquitto/data
       - mosquitto_logs:/mosquitto/log
 
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: gps_api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_HOST_OVERRIDE: mysql
+      DATABASE_PORT_OVERRIDE: 3306
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: 1883
+    ports:
+      - "8000:8000"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=4)",
+        ]
+      interval: 20s
+      timeout: 6s
+      retries: 5
+      start_period: 30s
+
   gps-simulator:
     build:
       context: .
