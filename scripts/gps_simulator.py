@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload, sessionmaker
 
 from app.core.config import settings
 from app.db.session import SessionLocal, engine
-from app.models import Assignment, Route, Vehicle
+from app.models import Route, Vehicle
 from app.schemas.gps import GPSData
 
 logger = logging.getLogger(__name__)
@@ -168,22 +168,18 @@ def load_vehicle_routes(
     session: Session,
     selected_codes: set[str] | None = None,
 ) -> list[VehicleSimulation]:
-    statement = select(Assignment).options(
-        joinedload(Assignment.vehicle),
-        selectinload(Assignment.route).selectinload(Route.route_points),
+    statement = select(Vehicle).options(
+        joinedload(Vehicle.route).selectinload(Route.route_points),
     )
     if selected_codes:
-        statement = (
-            statement.join(Assignment.vehicle)
-            .where(Vehicle.code.in_(selected_codes))
-        )
+        statement = statement.where(Vehicle.code.in_(selected_codes))
 
-    assignments = session.scalars(statement).unique().all()
+    vehicles = session.scalars(statement).unique().all()
     simulations: list[VehicleSimulation] = []
     found_codes: set[str] = set()
 
-    for assignment in assignments:
-        vehicle_code = assignment.vehicle.code
+    for vehicle in vehicles:
+        vehicle_code = vehicle.code
         found_codes.add(vehicle_code)
         if (
             vehicle_code != vehicle_code.strip()
@@ -195,15 +191,16 @@ def load_vehicle_routes(
             )
             continue
 
-        route_points = sorted(
-            assignment.route.route_points,
-            key=lambda route_point: route_point.seq,
-        )
+        route = vehicle.route
+        if route is None:
+            logger.warning("Skipping vehicle %s: no route configured", vehicle_code)
+            continue
+        route_points = sorted(route.route_points, key=lambda route_point: route_point.seq)
         if len(route_points) < 2:
             logger.warning(
-                "Skipping vehicle %s: assigned route %s has fewer than two route points",
+                "Skipping vehicle %s: route %s has fewer than two route points",
                 vehicle_code,
-                assignment.route.name,
+                route.name,
             )
             continue
 
@@ -217,7 +214,7 @@ def load_vehicle_routes(
             logger.warning(
                 "Skipping vehicle %s: invalid assigned route %s: %s",
                 vehicle_code,
-                assignment.route.name,
+                route.name,
                 error,
             )
             continue
@@ -227,13 +224,13 @@ def load_vehicle_routes(
             "Loaded %d route points for vehicle %s on route %s",
             len(coordinates),
             vehicle_code,
-            assignment.route.name,
+            route.name,
         )
 
     if selected_codes:
         for missing_code in sorted(selected_codes - found_codes):
             logger.warning(
-                "Selected vehicle %s has no database assignment",
+                "Selected vehicle %s was not found in the database",
                 missing_code,
             )
     return simulations

@@ -10,7 +10,6 @@ class Assignment(Base):
     __tablename__ = "assignments"
     __table_args__ = (
         UniqueConstraint("user_id", name="uq_assignments_user_id"),
-        UniqueConstraint("vehicle_id", name="uq_assignments_vehicle_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -29,4 +28,4 @@ class Assignment(Base):
 
     user: Mapped[User] = relationship(back_populates="assignment")
     route: Mapped[Route] = relationship(back_populates="assignments")
-    vehicle: Mapped[Vehicle] = relationship(back_populates="assignment")
+    vehicle: Mapped[Vehicle] = relationship(back_populates="assignments")

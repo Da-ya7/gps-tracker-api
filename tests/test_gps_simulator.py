@@ -59,6 +59,7 @@ def test_vehicle_with_insufficient_route_points_is_skipped(
         code="BUS-INCOMPLETE",
         plate="TEST-INCOMPLETE",
         mqtt_id="test-incomplete",
+        route=route,
     )
     session.add_all((user, route, vehicle))
     session.flush()

@@ -91,9 +91,24 @@ def assignment_data(session: Session) -> dict[str, dict[str, object]]:
         ),
     }
     vehicles = {
-        "BUS-001": Vehicle(code="BUS-001", plate="TEST-001", mqtt_id="test-001"),
-        "BUS-002": Vehicle(code="BUS-002", plate="TEST-002", mqtt_id="test-002"),
-        "BUS-003": Vehicle(code="BUS-003", plate="TEST-003", mqtt_id="test-003"),
+        "BUS-001": Vehicle(
+            code="BUS-001",
+            plate="TEST-001",
+            mqtt_id="test-001",
+            route=routes["A"],
+        ),
+        "BUS-002": Vehicle(
+            code="BUS-002",
+            plate="TEST-002",
+            mqtt_id="test-002",
+            route=routes["B"],
+        ),
+        "BUS-003": Vehicle(
+            code="BUS-003",
+            plate="TEST-003",
+            mqtt_id="test-003",
+            route=routes["A"],
+        ),
     }
     session.add_all([*users.values(), *routes.values(), *vehicles.values()])
     session.flush()
@@ -159,6 +174,8 @@ def client(
     session: Session,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Generator[TestClient, None, None]:
+    monkeypatch.setattr(main_module.settings, "app_env", "test")
+
     class DisabledMQTTSubscriber:
         def start(self) -> None:
             pass

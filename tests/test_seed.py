@@ -39,6 +39,25 @@ def test_seed_is_idempotent_and_hashes_environment_password(
         assert session.scalar(select(func.count()).select_from(Vehicle)) == 3
         assert session.scalar(select(func.count()).select_from(Assignment)) == 3
         route_a = session.scalar(select(Route).where(Route.name == "Route A"))
+        route_b = session.scalar(select(Route).where(Route.name == "Route B"))
+        assert route_a is not None
+        assert route_b is not None
+        assert session.scalar(
+            select(Vehicle.route_id).where(Vehicle.code == "BUS-001")
+        ) == route_a.id
+        assert session.scalar(
+            select(Vehicle.route_id).where(Vehicle.code == "BUS-003")
+        ) == route_a.id
+        assert session.scalar(
+            select(Vehicle.route_id).where(Vehicle.code == "BUS-002")
+        ) == route_b.id
+        inconsistent_assignment = session.scalar(
+            select(Assignment.id)
+            .join(Vehicle, Assignment.vehicle_id == Vehicle.id)
+            .where(Assignment.route_id != Vehicle.route_id)
+        )
+        assert inconsistent_assignment is None
+        route_a = session.scalar(select(Route).where(Route.name == "Route A"))
         assert route_a is not None
         assert route_a.start_name == "Dr. Kamakshi Memorial Hospital, Pallikaranai"
         assert route_a.end_name == "IIT Madras Research Park, Tharamani"

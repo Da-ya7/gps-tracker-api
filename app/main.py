@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api.v1.auth import router as auth_router
 from app.api.v1.gps import router as gps_router
 from app.api.v1.me import router as me_router
+from app.api.v1.routes import router as routes_router
 from app.api.v1.vehicles import router as vehicles_router
 from app.core.config import settings
 from app.db.session import engine
@@ -63,6 +64,7 @@ api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(auth_router)
 api_router.include_router(gps_router)
 api_router.include_router(me_router)
+api_router.include_router(routes_router)
 api_router.include_router(vehicles_router)
 app.include_router(api_router)
 

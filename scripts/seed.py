@@ -1,3 +1,4 @@
+import logging
 from decimal import Decimal
 from typing import TypedDict
 
@@ -10,6 +11,7 @@ from app.db.session import SessionLocal
 from app.models import Assignment, Route, RoutePoint, User, Vehicle
 
 password_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+logger = logging.getLogger(__name__)
 
 
 class RouteSeedData(TypedDict):
@@ -55,9 +57,9 @@ ROUTE_DATA: tuple[RouteSeedData, ...] = (
 )
 
 VEHICLE_DATA = (
-    ("BUS-001", "DEMO-001", "gps-bus-001"),
-    ("BUS-002", "DEMO-002", "gps-bus-002"),
-    ("BUS-003", "DEMO-003", "gps-bus-003"),
+    ("BUS-001", "DEMO-001", "gps-bus-001", "Route A"),
+    ("BUS-002", "DEMO-002", "gps-bus-002", "Route B"),
+    ("BUS-003", "DEMO-003", "gps-bus-003", "Route A"),
 )
 
 
@@ -113,12 +115,20 @@ def get_or_create_vehicle(
     code: str,
     plate: str,
     mqtt_id: str,
+    route: Route,
 ) -> Vehicle:
     vehicle = session.scalar(select(Vehicle).where(Vehicle.code == code))
     if vehicle is None:
-        vehicle = Vehicle(code=code, plate=plate, mqtt_id=mqtt_id)
+        vehicle = Vehicle(
+            code=code,
+            plate=plate,
+            mqtt_id=mqtt_id,
+            route=route,
+        )
         session.add(vehicle)
         session.flush()
+    else:
+        vehicle.route = route
     return vehicle
 
 
@@ -139,8 +149,14 @@ def seed_data() -> None:
                 for route_data in ROUTE_DATA
             }
             vehicles = {
-                code: get_or_create_vehicle(session, code, plate, mqtt_id)
-                for code, plate, mqtt_id in VEHICLE_DATA
+                code: get_or_create_vehicle(
+                    session,
+                    code,
+                    plate,
+                    mqtt_id,
+                    routes[route_name],
+                )
+                for code, plate, mqtt_id, route_name in VEHICLE_DATA
             }
 
             for route_data in ROUTE_DATA:
@@ -192,7 +208,7 @@ def seed_data() -> None:
                         f"Seed assignment for {email} conflicts with existing data"
                     )
 
-    print(
+    logger.info(
         "Seed data is ready: 3 users, 2 routes, 3 vehicles, "
         "3 assignments, and 6 route points."
     )

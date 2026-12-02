@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     secret_key: SecretStr = Field(min_length=32)
     algorithm: Literal["HS256"] = "HS256"
     access_token_expire_minutes: int = Field(default=30, ge=1, le=60)
+    auth_rate_limit_per_minute: int = Field(default=5, ge=1)
+    auth_rate_limit_window_seconds: int = Field(default=60, ge=1)
     seed_demo_password: SecretStr | None = None
     mqtt_username: str | None = None
     mqtt_password: SecretStr | None = None

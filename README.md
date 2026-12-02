@@ -1,6 +1,6 @@
 # GPS Vehicle Tracking API
 
-This project includes the backend foundation, database schema, JWT authentication, assignment-scoped APIs, and Phase 5 GPS tracking. GPS updates can arrive through MQTT or an API-key-protected REST endpoint. The backend stores history, atomically maintains each vehicle's latest location, and exposes assignment-scoped current and historical tracking.
+This project includes the backend foundation, database schema, JWT authentication, self-signup with route selection, assignment-scoped APIs, and GPS tracking. GPS updates can arrive through MQTT or an API-key-protected REST endpoint. The backend stores history, atomically maintains each vehicle's latest location, and exposes assignment-scoped current and historical tracking.
 
 ## Technology stack
 
@@ -43,11 +43,13 @@ The readiness endpoint checks MySQL with `SELECT 1` and verifies the MQTT subscr
 
 ## Database schema and migrations
 
-The seven application tables are `users`, `routes`, `route_points`, `vehicles`, `assignments`, `vehicle_latest_location`, and `gps_history`. Uniqueness, foreign keys, coordinate range checks, and the `(vehicle_id, ts)` history index are enforced in the database. Assignment relationships are one-to-one for users and vehicles; a route can have many points and many assignments.
+The seven application tables are `users`, `routes`, `route_points`, `vehicles`, `assignments`, `vehicle_latest_location`, and `gps_history`. Uniqueness, foreign keys, coordinate range checks, and the `(vehicle_id, ts)` history index are enforced in the database. Each user can have at most one assignment; a vehicle belongs to a route and can be shared by multiple users. A route can have many points and many vehicles.
 
 Phase 5 adds a nullable unique `idempotency_key` to `gps_history`. New messages use a SHA-256 key derived from vehicle, normalized timestamp, coordinates, and speed. This lets MySQL reject duplicate deliveries atomically while allowing pre-existing rows to remain null. Identical observations with the same stored timestamp/coordinates/speed are treated as the same event. GPS history still keeps distinct valid timestamps, including out-of-order arrivals.
 
-Apply the Phase 5 migration before running the upgraded API:
+The route/vehicle migration backfills `vehicles.route_id` from existing assignments, adds a regular index to `assignments.vehicle_id` before dropping its unique index (required by MySQL's foreign-key index rules), and lowercases existing user emails where doing so does not collide. Any emails skipped due to case-insensitive collisions are reported by the migration. Test and apply this revision against MySQL 8; SQLite tests do not verify MySQL index/FK behavior. Downgrading is refused while a vehicle is shared, because the previous schema required one assignment per vehicle.
+
+Apply the migrations before running the upgraded API:
 
 ```powershell
 alembic upgrade head
@@ -200,13 +202,71 @@ The API is available at `http://127.0.0.1:8000`. Interactive API documentation i
 | GET | `/health/live` | API process liveness; does not depend on MySQL or MQTT |
 | GET | `/health`, `/health/ready` | Readiness; checks MySQL and MQTT and responds HTTP 503 if either is unavailable |
 | POST | `/api/v1/auth/login` | Verify demo-user credentials and return an access token |
+| POST | `/api/v1/auth/register` | Create an active account and return an access token |
 | GET | `/api/v1/auth/me` | Return the authenticated user's safe profile (Bearer token required) |
+| GET | `/api/v1/routes` | Authenticated route picker catalog; no coordinates or user data |
+| POST | `/api/v1/me/assignment` | Assign the authenticated user to a route and its least-loaded vehicle |
 | GET | `/api/v1/me/route` | Return only the authenticated user's assigned route and ordered points |
 | GET | `/api/v1/me/vehicle` | Return only the authenticated user's assigned vehicle |
 | GET | `/api/v1/vehicles/{vehicle_id}` | Return a vehicle only when it belongs to the authenticated user |
 | POST | `/api/v1/gps` | Ingest a GPS event using `X-API-Key` authentication |
 | GET | `/api/v1/me/vehicle/location` | Return the assigned vehicle's latest location, status, and nullable route progress/ETA |
 | GET | `/api/v1/me/vehicle/history` | Return paginated history for the assigned vehicle |
+
+### Signup and route selection
+
+1. Register with `POST /api/v1/auth/register`; the response is the same bearer token shape as login. A new user has no assignment yet.
+2. Send the returned token to `GET /api/v1/routes` and let the user choose a route.
+3. Submit the route ID to `POST /api/v1/me/assignment`. The API assigns a vehicle on that route with the fewest current users, breaking ties by vehicle ID.
+4. Use the existing `/api/v1/me/vehicle`, `/api/v1/me/route`, and location/history endpoints. They continue to derive the assignment only from the authenticated user's token.
+
+Registration request:
+
+```json
+{"name":"Sam Driver","email":"sam@example.com","password":"a-long-password"}
+```
+
+Registration response:
+
+```json
+{"access_token":"<access-token>","token_type":"bearer"}
+```
+
+Route catalog response:
+
+```json
+[
+  {
+    "id": 1,
+    "name": "Route A",
+    "description": "Hospital to research park",
+    "start_name": "Hospital",
+    "end_name": "Research Park",
+    "point_count": 3,
+    "vehicle_count": 2
+  }
+]
+```
+
+Assignment request and response:
+
+```json
+{"route_id":1}
+```
+
+```json
+{
+  "route": {
+    "id": 1,
+    "name": "Route A",
+    "description": "Hospital to research park",
+    "start_name": "Hospital",
+    "end_name": "Research Park",
+    "points": [{"seq":1,"lat":12.949024,"lng":80.209334}]
+  },
+  "vehicle": {"id":1,"code":"BUS-001","plate":"DEMO-001"}
+}
+```
 
 Test the endpoints from PowerShell:
 

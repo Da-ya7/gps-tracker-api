@@ -3,18 +3,25 @@ from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user, get_db
 from app.models import User
-from app.schemas.auth import LoginRequest, TokenResponse
+from app.core.rate_limit import enforce_auth_rate_limit
+from app.schemas.auth import LoginRequest, RegisterRequest, TokenResponse
 from app.schemas.user import UserResponse
 from app.services.auth_service import (
+    EmailAlreadyRegisteredError,
     InactiveUserError,
     InvalidCredentialsError,
     authenticate_user,
+    register_user,
 )
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    dependencies=[Depends(enforce_auth_rate_limit)],
+)
 def login(
     request: LoginRequest,
     session: Session = Depends(get_db),
@@ -37,6 +44,31 @@ def login(
             detail="Inactive user",
         ) from None
 
+    return TokenResponse(access_token=access_token)
+
+
+@router.post(
+    "/register",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(enforce_auth_rate_limit)],
+)
+def register(
+    request: RegisterRequest,
+    session: Session = Depends(get_db),
+) -> TokenResponse:
+    try:
+        access_token = register_user(
+            session,
+            request.name,
+            str(request.email),
+            request.password,
+        )
+    except EmailAlreadyRegisteredError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email already registered",
+        ) from None
     return TokenResponse(access_token=access_token)
 
 

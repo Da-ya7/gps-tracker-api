@@ -153,7 +153,15 @@ def test_me_endpoints_ignore_tampered_resource_and_user_ids(
     assert vehicle_response.json()["code"] == "BUS-001"
 
 
-@pytest.mark.parametrize("path", ["/api/v1/me/route", "/api/v1/me/vehicle"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/me/route",
+        "/api/v1/me/vehicle",
+        "/api/v1/me/vehicle/location",
+        "/api/v1/me/vehicle/history",
+    ],
+)
 def test_user_without_assignment_receives_not_found(
     client: TestClient,
     session: Session,

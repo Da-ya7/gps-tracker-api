@@ -12,10 +12,15 @@ from app.schemas.gps import (
     RouteProgress,
     VehicleLocationResponse,
 )
+from app.schemas.assignment import AssignmentResponse, RouteSelectionRequest
 from app.schemas.route import RouteResponse
 from app.schemas.vehicle import VehicleResponse
 from app.services.assignment_service import (
     AssignmentNotFoundError,
+    NoVehicleAvailableError,
+    RouteAlreadySelectedError,
+    RouteNotFoundError,
+    assign_user_to_route,
     get_user_route,
     get_user_vehicle,
 )
@@ -65,6 +70,44 @@ def get_my_vehicle(
         ) from None
 
     return VehicleResponse.model_validate(vehicle)
+
+
+@router.post(
+    "/assignment",
+    response_model=AssignmentResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def select_my_route(
+    selection: RouteSelectionRequest,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_db),
+) -> AssignmentResponse:
+    try:
+        route, vehicle = assign_user_to_route(
+            session,
+            current_user.id,
+            selection.route_id,
+        )
+    except RouteNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Route not found",
+        ) from None
+    except RouteAlreadySelectedError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Route already selected",
+        ) from None
+    except NoVehicleAvailableError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="No vehicle available for this route",
+        ) from None
+
+    return AssignmentResponse(
+        route=RouteResponse.model_validate(route),
+        vehicle=VehicleResponse.model_validate(vehicle),
+    )
 
 
 @router.get(

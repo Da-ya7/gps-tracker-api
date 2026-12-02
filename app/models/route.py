@@ -25,3 +25,7 @@ class Route(Base):
         back_populates="route",
         passive_deletes="all",
     )
+    vehicles: Mapped[list[Vehicle]] = relationship(
+        back_populates="route",
+        passive_deletes="all",
+    )
