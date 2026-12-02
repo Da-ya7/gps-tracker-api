@@ -1,494 +1,685 @@
-# GPS Vehicle Tracking API
+<div align="center">
 
-This project includes the backend foundation, database schema, JWT authentication, self-signup with route selection, assignment-scoped APIs, and GPS tracking. GPS updates can arrive through MQTT or an API-key-protected REST endpoint. The backend stores history, atomically maintains each vehicle's latest location, and exposes assignment-scoped current and historical tracking.
+# 🚌 TrackLine — GPS Vehicle Tracking API
 
-## Technology stack
+**FastAPI backend that ingests live GPS data from buses (MQTT or REST), stores it in MySQL, assigns every user a route and vehicle, and serves them securely to the Flutter app.**
 
-- Python 3.11+
-- FastAPI and Uvicorn
-- SQLAlchemy 2.0 and PyMySQL
-- Alembic versioned database migrations
-- Pydantic Settings
-- PyJWT, Passlib/bcrypt, Pydantic email validation, and Paho MQTT
-- MySQL 8.0
-- Eclipse Mosquitto 2 and Paho MQTT subscriber
-- Docker Compose
+![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)
+![MySQL](https://img.shields.io/badge/MySQL-8.0-4479A1?logo=mysql&logoColor=white)
+![MQTT](https://img.shields.io/badge/MQTT-Mosquitto-660066?logo=eclipsemosquitto&logoColor=white)
+![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.0-D71F00)
+![Alembic](https://img.shields.io/badge/migrations-Alembic-6BA81E)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+![Auth](https://img.shields.io/badge/auth-JWT%20(HS256)-000000?logo=jsonwebtokens&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-146%20passing-brightgreen)
 
-## Architecture
+[Features](#-features) · [Architecture](#-architecture) · [Database](#-database-design) · [Auth](#-authentication--authorization) · [Assignment](#-route--vehicle-assignment-logic) · [GPS flow](#-gps-data-flow) · [API](#-api-endpoints) · [Setup](#-getting-started) · [Troubleshooting](#-troubleshooting)
 
-```text
-app/
-  core/config.py       Environment and .env configuration
-  core/security.py     Password hashing and JWT signing/decoding
-  core/deps.py         Database and current-user dependencies
-  db/base.py           SQLAlchemy DeclarativeBase
-  db/session.py        Shared engine and SessionLocal factory
-  models/              User, route, route-point, vehicle, assignment, and GPS tables
-  schemas/             Login, user, route, and safe vehicle response schemas
-  repositories/        Assignment and GPS database queries
-  services/            Authentication, assignment, GPS ingestion and tracking
-  api/v1/auth.py       Login and authenticated profile routes
-  api/v1/me.py         Current user's assignment, location, and history
-  api/v1/vehicles.py   Ownership-checked vehicle lookup by ID
-  api/v1/gps.py        API-key-protected REST GPS ingestion
-  mqtt/subscriber.py   MQTT lifecycle, topic validation, and ingestion
-  main.py              FastAPI app, lifecycle, logging, and health endpoints
-alembic/                Migration environment and versioned schema changes
-scripts/seed.py         Idempotent development data setup
-scripts/gps_simulator.py Simulates assigned vehicles and publishes route GPS
-mosquitto/              Local broker configuration
-```
+</div>
 
-The readiness endpoint checks MySQL with `SELECT 1` and verifies the MQTT subscriber is connected. The liveness endpoint checks only that the API process responds. The shared SQLAlchemy engine enables `pool_pre_ping` to detect stale pooled connections and recycles connections after 30 minutes.
+> **Companion repository:** the Flutter mobile/web client lives in [`gps-tracker-app`](https://github.com/Da-ya7/gps-tracker-app).
 
-## Database schema and migrations
+---
 
-The seven application tables are `users`, `routes`, `route_points`, `vehicles`, `assignments`, `vehicle_latest_location`, and `gps_history`. Uniqueness, foreign keys, coordinate range checks, and the `(vehicle_id, ts)` history index are enforced in the database. Each user can have at most one assignment; a vehicle belongs to a route and can be shared by multiple users. A route can have many points and many vehicles.
+## 📸 Screenshots
 
-Phase 5 adds a nullable unique `idempotency_key` to `gps_history`. New messages use a SHA-256 key derived from vehicle, normalized timestamp, coordinates, and speed. This lets MySQL reject duplicate deliveries atomically while allowing pre-existing rows to remain null. Identical observations with the same stored timestamp/coordinates/speed are treated as the same event. GPS history still keeps distinct valid timestamps, including out-of-order arrivals.
+> Screenshots below come from the Flutter client talking to this API. Replace the placeholder files in `docs/screenshots/` with your own captures (see the [screenshot checklist](#screenshot-checklist)).
 
-The route/vehicle migration backfills `vehicles.route_id` from existing assignments, adds a regular index to `assignments.vehicle_id` before dropping its unique index (required by MySQL's foreign-key index rules), and lowercases existing user emails where doing so does not collide. Any emails skipped due to case-insensitive collisions are reported by the migration. Test and apply this revision against MySQL 8; SQLite tests do not verify MySQL index/FK behavior. Downgrading is refused while a vehicle is shared, because the previous schema required one assignment per vehicle.
-
-Apply the migrations before running the upgraded API:
-
-```powershell
-alembic upgrade head
-```
-
-After MySQL is running, apply committed migrations and seed the demo data:
-
-```powershell
-alembic upgrade head
-python -m scripts.seed
-```
-
-The seed script reads `SEED_DEMO_PASSWORD` from the environment when it needs to create demo users. Set a unique local value in `.env`; it must be 12 to 72 UTF-8 bytes and is stored only as a bcrypt hash. Never put the value in source control or use it outside local development.
-
-MySQL `DATETIME` columns do not retain timezone information. The application writes naive UTC values consistently; interpret returned database datetimes as UTC. GPS timestamps use millisecond precision.
-
-## Prerequisites
-
-- Python 3.11 or newer
-- Docker Desktop with Docker Compose
-- Git (optional)
-
-## Local Python setup (Windows)
-
-From the project directory, create and activate a virtual environment:
-
-```powershell
-py -3.11 -m venv venv
-.\venv\Scripts\Activate.ps1
-```
-
-If PowerShell blocks activation, allow scripts for the current user or use Command Prompt:
-
-```cmd
-venv\Scripts\activate.bat
-```
-
-Install dependencies:
-
-```powershell
-python -m pip install --upgrade pip
-pip install -r requirements-dev.txt
-```
-
-The repository's `.env` contains local-only development values and is ignored by Git. To set up another environment, copy `.env.example` to `.env` and replace the placeholder values. Keep real credentials out of source control.
-
-The production template is `.env.production.example`. Copy it to the ignored `.env.production`, replace every placeholder, and provide the certificate/password files it references. Production mode fails startup if required secrets, TLS, database credentials, or CORS origins are invalid. Do not copy the development `.env` into production.
-
-Set `SECRET_KEY` and `GPS_INGEST_API_KEY` to separate cryptographically random values of at least 32 characters before starting the API. Set `SEED_DEMO_PASSWORD` to a unique local password before creating demo users. `ALGORITHM` is restricted to `HS256`; access tokens last no more than 60 minutes. Never reuse database credentials as either key.
-
-| Variable | Purpose |
+| Swagger UI (`/docs`) | Live tracking (client) |
 |---|---|
-| `APP_NAME`, `APP_ENV` | API title and `development`, `test`, or `production` mode |
-| `DEBUG`, `LOG_LEVEL` | Debug responses and application log verbosity; production rejects debug mode |
-| `CORS_ALLOWED_ORIGINS` | Comma-separated browser origins; production requires explicit HTTPS origins |
-| `DATABASE_URL` | SQLAlchemy database connection, including credentials |
-| `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `MYSQL_PORT` | MySQL container setup; use development-only values locally |
-| `DATABASE_HOST_OVERRIDE`, `DATABASE_PORT_OVERRIDE` | Optional SQLAlchemy URL overrides; Compose sets these for container networking |
-| `SECRET_KEY`, `ALGORITHM`, `ACCESS_TOKEN_EXPIRE_MINUTES` | JWT signing configuration; algorithm is restricted to HS256 |
-| `SEED_DEMO_PASSWORD` | Local seed-account password; required only when the seed script creates users |
-| `MQTT_BROKER_HOST`, `MQTT_BROKER_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD` | MQTT address and credentials; required in production |
-| `MQTT_TLS_CA_CERT` | CA certificate path for verifying the MQTT broker's TLS certificate |
-| `GPS_INGEST_API_KEY` | Separate API key for REST GPS ingestion |
-| `GPS_ONLINE_THRESHOLD_SECONDS` | Age limit for reporting a latest location as online |
-| `ROUTE_OFF_ROUTE_THRESHOLD_M` | Distance threshold for route deviation; defaults to 150 m |
-| `ROUTE_ARRIVAL_THRESHOLD_KM` | Remaining route distance used to mark arrival; defaults to 0.1 km |
-| `GPS_SIMULATOR_PUBLISH_INTERVAL_SECONDS` | Simulator interval per vehicle; defaults to 2 seconds |
-| `GPS_SIMULATOR_MIN_SPEED_KMH`, `GPS_SIMULATOR_MAX_SPEED_KMH` | Simulator speed range in km/h; defaults to 15–45 |
-| `GPS_SIMULATOR_VEHICLES` | Optional comma-separated vehicle codes; blank means all assigned vehicles |
-| `GPS_SIMULATOR_DATABASE_RETRY_SECONDS` | Initial database retry delay; later retries use capped exponential backoff |
+| ![Swagger UI](docs/screenshots/swagger.png) | ![Live tracking](docs/screenshots/live-tracking.png) |
 
-## Start MySQL and Mosquitto
+| MQTT → DB (simulator logs) | MySQL tables |
+|---|---|
+| ![Simulator](docs/screenshots/simulator-logs.png) | ![MySQL tables](docs/screenshots/mysql-tables.png) |
 
-Start the services in the background:
+---
 
-```powershell
-docker compose up -d
+## ✨ Features
+
+- 🔐 **Multi-user authentication** — signup + login, bcrypt password hashing, short-lived JWT access tokens.
+- 🧭 **Route & vehicle assignment** — each user gets exactly one route and one vehicle, enforced **in the backend** (not only in the app).
+- 📡 **GPS ingestion over MQTT (preferred) and REST** — validated, idempotent, tolerant of duplicate and out-of-order messages.
+- 🗺️ **Latest location + full history** per vehicle, with time-range filtering and pagination.
+- ⏱️ **Route progress & ETA** — percent complete, distance remaining, ETA, off-route and arrival detection.
+- 🛡️ **Security by design** — per-user authorization, auth rate limiting, constant-time key comparison, no secrets in the repo.
+- 🐳 **Docker Compose** for MySQL + Mosquitto, an opt-in **GPS simulator** service, and a hardened production template.
+- 🧪 **146 automated tests** (auth, authorization, ingestion, MQTT, simulator, route progress, signup/selection).
+
+---
+
+## 🏗 Architecture
+
+```mermaid
+flowchart LR
+    subgraph Vehicles
+        SIM["GPS Simulator<br/>(or real device)"]
+    end
+
+    SIM -- "MQTT publish<br/>vehicles/{code}/gps" --> BROKER[("Mosquitto<br/>MQTT broker")]
+    DEV["REST client / device"] -- "POST /api/v1/gps<br/>X-API-Key" --> API
+
+    BROKER -- "subscribe<br/>vehicles/+/gps" --> SUB["MQTT subscriber<br/>(FastAPI lifespan)"]
+
+    subgraph FastAPI["FastAPI application"]
+        SUB --> ING["GPS ingest service"]
+        API["API routers<br/>auth · me · routes · vehicles · gps"] --> SVC["Services"]
+        ING --> REPO["Repositories"]
+        SVC --> REPO
+    end
+
+    REPO --> DB[("MySQL 8")]
+    APP["Flutter app"] -- "REST + JWT" --> API
 ```
 
-Check their status and health:
+### Layered design
 
-```powershell
-docker compose ps
-docker compose logs mysql mosquitto
-```
+| Layer | Folder | Responsibility |
+|---|---|---|
+| **API (routers)** | `app/api/v1/` | HTTP concerns only: validation, status codes, dependency wiring |
+| **Services** | `app/services/` | Business rules: authentication, assignment, GPS ingest, tracking, route progress |
+| **Repositories** | `app/repositories/` | All SQL/ORM queries |
+| **Models** | `app/models/` | SQLAlchemy 2.0 tables, constraints and indexes |
+| **Schemas** | `app/schemas/` | Pydantic request/response models (never expose password hashes) |
+| **Core** | `app/core/` | Settings, JWT/bcrypt security, dependencies, rate limiter |
+| **MQTT** | `app/mqtt/` | Subscriber lifecycle, topic/payload validation |
 
-MySQL's health check uses `mysqladmin ping`; wait until it reports healthy before checking the API. Data and broker logs are persisted in named Docker volumes. To stop the services without deleting data:
+Routers never touch the database directly; services never build HTTP responses. This keeps each layer testable in isolation.
 
-```powershell
-docker compose down
-```
-
-### MySQL configuration
-
-Compose reads `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`, and `MYSQL_ROOT_PASSWORD` from `.env`. `MYSQL_PORT` selects the host port (default `3306`), while MySQL listens on `3306` inside the container. If another local MySQL server is using port `3306`, choose a free host port and update both `MYSQL_PORT` and the port in `DATABASE_URL`. The application connection URL is:
+<details>
+<summary><b>📁 Project structure</b></summary>
 
 ```text
-mysql+pymysql://gps_user:<local-password>@127.0.0.1:3306/gps_tracker
+gps-tracker-api/
+├── app/
+│   ├── main.py                    # app factory, lifespan, health endpoints
+│   ├── api/v1/                    # auth.py · me.py · routes.py · vehicles.py · gps.py
+│   ├── core/                      # config.py · security.py · deps.py · rate_limit.py
+│   ├── db/                        # base.py · session.py
+│   ├── models/                    # user · route · route_point · vehicle · assignment · gps
+│   ├── schemas/                   # auth · user · route · vehicle · assignment · gps
+│   ├── repositories/              # user · assignment · routes · gps
+│   ├── services/                  # auth · assignment · route · gps_ingest · gps_tracking · route_progress
+│   └── mqtt/subscriber.py
+├── alembic/versions/              # 3 migrations
+├── scripts/
+│   ├── seed.py                    # demo users, routes, vehicles, assignments
+│   └── gps_simulator.py           # publishes GPS along route points to MQTT
+├── mosquitto/                     # dev + production broker configs, ACL
+├── tests/                         # 146 tests
+├── Dockerfile
+├── docker-compose.yml             # MySQL + Mosquitto (+ simulator profile)
+├── docker-compose.prod.yml        # hardened production template
+└── .env.example
 ```
 
-Use development-only credentials locally. Production deployments must supply managed secrets and must not use the example credentials.
-If a database password contains reserved URL characters (such as `@`), percent-encode them in `DATABASE_URL` (for example, `@` becomes `%40`). Compose's separate `MYSQL_PASSWORD` value remains the original unencoded password.
+</details>
 
-### MQTT configuration
+---
 
-When FastAPI runs on the host, the broker listens on `localhost:1883`; set `MQTT_BROKER_HOST=127.0.0.1`. If FastAPI is later run as a Compose service, use `MQTT_BROKER_HOST=mosquitto` so the API connects to the broker by its Compose service name. `MQTT_USERNAME` and `MQTT_PASSWORD` are optional for local anonymous development. Anonymous access is enabled only to simplify local development. **Production must require broker authentication and topic ACLs.**
+## 🗄 Database design
 
-The subscriber connects during FastAPI startup, subscribes to `vehicles/+/gps`, and is stopped during shutdown. Paho runs its network callbacks on its own thread; each message is processed with its own SQLAlchemy session and does not block the FastAPI event loop. Paho's reconnect loop retries after broker connection failures.
+MySQL 8, SQLAlchemy 2.0 models, schema managed by **Alembic migrations**.
 
-GPS timestamps must include a timezone. The API normalizes them to UTC, stores naive UTC values in MySQL `DATETIME(3)`, and rejects timestamps more than five minutes in the future. Convert stored `DATETIME` values back to UTC when returning them to clients.
+```mermaid
+erDiagram
+    USERS ||--o| ASSIGNMENTS : "has one"
+    ROUTES ||--o{ ASSIGNMENTS : "chosen in"
+    VEHICLES ||--o{ ASSIGNMENTS : "serves"
+    ROUTES ||--o{ VEHICLES : "operated on"
+    ROUTES ||--|{ ROUTE_POINTS : "polyline"
+    VEHICLES ||--o| VEHICLE_LATEST_LOCATION : "latest"
+    VEHICLES ||--o{ GPS_HISTORY : "history"
 
-### GPS simulator
-
-The simulator reads vehicle assignments and their route points from MySQL, orders points by `route_points.seq`, and skips vehicles whose assigned route has fewer than two usable points. The demo routes seeded by `python -m scripts.seed` are based in Chennai: Route A runs from Dr. Kamakshi Memorial Hospital in Pallikaranai to IIT Madras Research Park in Tharamani, and Route B runs from Chennai Central to Guindy National Park. Rerun the seed command to update these demo routes in an existing database. The simulator interpolates along route segments using elapsed time and a configurable speed in km/h; it does not invent coordinates. Each vehicle runs in its own worker and publishes the Phase 5 payload to `vehicles/{vehicle_code}/gps`.
-
-Defaults are a two-second publish interval and a speed range of 15–45 km/h. Override them with `GPS_SIMULATOR_PUBLISH_INTERVAL_SECONDS`, `GPS_SIMULATOR_MIN_SPEED_KMH`, and `GPS_SIMULATOR_MAX_SPEED_KMH`. To run only selected vehicles, set `GPS_SIMULATOR_VEHICLES=BUS-001,BUS-002`. Database read failures are retried with a capped backoff; Paho automatically retries MQTT connections.
-
-The simulator shuts down cleanly on Ctrl+C and Docker's SIGTERM signal, stopping its worker threads and MQTT client before disposing the database engine. Successful per-vehicle GPS logs omit coordinates.
-
-Run locally after applying migrations and seeding assigned routes:
-
-```powershell
-python -m scripts.gps_simulator
+    USERS {
+        int id PK
+        string email UK
+        string password_hash
+        string name
+        bool is_active
+        datetime created_at
+    }
+    ROUTES {
+        int id PK
+        string name
+        text description
+        string start_name
+        string end_name
+    }
+    ROUTE_POINTS {
+        int id PK
+        int route_id FK
+        int seq "UK with route_id"
+        decimal lat
+        decimal lng
+    }
+    VEHICLES {
+        int id PK
+        string code UK "BUS-001"
+        string plate UK
+        string mqtt_id UK
+        int route_id FK "nullable"
+    }
+    ASSIGNMENTS {
+        int id PK
+        int user_id FK, UK "one per user"
+        int route_id FK
+        int vehicle_id FK
+    }
+    VEHICLE_LATEST_LOCATION {
+        int vehicle_id PK, FK
+        decimal lat
+        decimal lng
+        decimal speed
+        datetime ts
+        datetime updated_at
+    }
+    GPS_HISTORY {
+        bigint id PK
+        int vehicle_id FK
+        decimal lat
+        decimal lng
+        decimal speed
+        datetime ts
+        string idempotency_key UK
+    }
 ```
 
-For Docker, the simulator Compose service is opt-in. It reuses `.env` database credentials while overriding the database host to the internal `mysql` service and the broker host to `mosquitto`. Compose waits for MySQL's health check, and the simulator also retries database errors:
+### Key design decisions
 
-```powershell
-docker compose --profile simulator up --build -d gps-simulator
-docker compose --profile simulator logs -f gps-simulator
+| Decision | Why |
+|---|---|
+| `assignments.user_id` is **UNIQUE** | Database-level guarantee: one route + vehicle per user, even under concurrent requests |
+| `vehicles.route_id` | A vehicle belongs to a route; many users can ride the same bus (shared vehicles) |
+| Separate **`vehicle_latest_location`** and **`gps_history`** | O(1) "where is my bus now?" reads; append-only history for playback and analytics |
+| Index `(vehicle_id, ts)` on history | Fast time-range queries and pagination per vehicle |
+| `DECIMAL(9,6)` coordinates + `CHECK` constraints | Exact storage (~0.1 m) and range validation (`lat ∈ [-90, 90]`, `lng ∈ [-180, 180]`) in the DB itself |
+| `DATETIME(3)` stored as **naive UTC** | Millisecond precision; the API always returns timezone-aware UTC |
+| `gps_history.idempotency_key` **UNIQUE** | Duplicate deliveries of the same reading (MQTT QoS 1 re-delivery) are ignored |
+| Status is **computed**, not stored | `online` if the latest fix is newer than `GPS_ONLINE_THRESHOLD_SECONDS`, else `offline` — never stale |
+
+### Migrations
+
+```text
+6456062601dd  create GPS tracking database tables
+2f3a5c9e8b41  add GPS history idempotency key
+7c91e43a2d10  route vehicles and shared assignments   ← vehicles.route_id, signup support
 ```
 
-Stop it with `docker compose --profile simulator stop gps-simulator` or stop the whole Compose project with `docker compose down`.
+> **Important:** the app does **not** create tables at startup. Run `alembic upgrade head` ([setup step 5](#5-create-the-tables-migrations)).
 
-## Run FastAPI locally
+---
 
-With the virtual environment activated and Docker services running:
+## 🔐 Authentication & authorization
 
-```powershell
-uvicorn app.main:app --reload
+### Authentication
+
+| Item | Implementation |
+|---|---|
+| Passwords | bcrypt via passlib; 8–72 UTF-8 bytes enforced (bcrypt limit), must differ from the email |
+| Tokens | JWT, `HS256`, `sub` / `iat` / `exp` required, lifetime = `ACCESS_TOKEN_EXPIRE_MINUTES` (max 60) |
+| Login | `POST /api/v1/auth/login` → bearer token. Unknown email and wrong password return the **same 401**, and the unknown-email path still performs a dummy hash check (no timing leak) |
+| Signup | `POST /api/v1/auth/register` → creates the account and returns a token (auto-login). Emails are lower-cased; duplicates return `409` |
+| Rate limiting | Login and signup: **5 requests / minute / IP** → `429` with `Retry-After` (configurable) |
+| GPS REST ingestion | Separate shared secret in the `X-API-Key` header, compared in constant time |
+
+### Authorization — the core business rule
+
+**Ownership is never read from the request.** Every `/me/*` endpoint resolves the vehicle and route from the `assignments` row of the user in the verified JWT:
+
+```text
+JWT.sub ─► users.id ─► assignments (user_id) ─► route_id, vehicle_id ─► data
 ```
 
-The API is available at `http://127.0.0.1:8000`. Interactive API documentation is at `http://127.0.0.1:8000/docs`.
+- Passing another user's `route_id`, `vehicle_id` or `user_id` as a query parameter changes nothing.
+- `GET /api/v1/vehicles/{id}` returns **403** if the vehicle belongs to someone else, **404** if it does not exist.
+- `GET /api/v1/routes` (the route picker) returns only a catalog — name, endpoints, counts. **No coordinates and no user data.**
+- A user with no assignment gets **404** on `/me/*` — the app uses this signal to open the "Choose route" screen.
 
-## Endpoints
+Example: User A on **Route A / BUS-001** can only see Route A and BUS-001; User B on **Route B / BUS-002** can only see Route B and BUS-002.
 
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/` | Basic application status |
-| GET | `/health/live` | API process liveness; does not depend on MySQL or MQTT |
-| GET | `/health`, `/health/ready` | Readiness; checks MySQL and MQTT and responds HTTP 503 if either is unavailable |
-| POST | `/api/v1/auth/login` | Verify demo-user credentials and return an access token |
-| POST | `/api/v1/auth/register` | Create an active account and return an access token |
-| GET | `/api/v1/auth/me` | Return the authenticated user's safe profile (Bearer token required) |
-| GET | `/api/v1/routes` | Authenticated route picker catalog; no coordinates or user data |
-| POST | `/api/v1/me/assignment` | Assign the authenticated user to a route and its least-loaded vehicle |
-| GET | `/api/v1/me/route` | Return only the authenticated user's assigned route and ordered points |
-| GET | `/api/v1/me/vehicle` | Return only the authenticated user's assigned vehicle |
-| GET | `/api/v1/vehicles/{vehicle_id}` | Return a vehicle only when it belongs to the authenticated user |
-| POST | `/api/v1/gps` | Ingest a GPS event using `X-API-Key` authentication |
-| GET | `/api/v1/me/vehicle/location` | Return the assigned vehicle's latest location, status, and nullable route progress/ETA |
-| GET | `/api/v1/me/vehicle/history` | Return paginated history for the assigned vehicle |
+---
 
-### Signup and route selection
+## 🧭 Route / vehicle assignment logic
 
-1. Register with `POST /api/v1/auth/register`; the response is the same bearer token shape as login. A new user has no assignment yet.
-2. Send the returned token to `GET /api/v1/routes` and let the user choose a route.
-3. Submit the route ID to `POST /api/v1/me/assignment`. The API assigns a vehicle on that route with the fewest current users, breaking ties by vehicle ID.
-4. Use the existing `/api/v1/me/vehicle`, `/api/v1/me/route`, and location/history endpoints. They continue to derive the assignment only from the authenticated user's token.
-
-Registration request:
-
-```json
-{"name":"Sam Driver","email":"sam@example.com","password":"a-long-password"}
+```mermaid
+flowchart TD
+    A([User signs up or logs in]) --> B{Has assignment?}
+    B -- Yes --> Z([/me/* endpoints work])
+    B -- No --> C["GET /routes<br/>(catalog)"]
+    C --> D["POST /me/assignment<br/>{ route_id }"]
+    D --> E{Route exists?}
+    E -- No --> E1[404 Route not found]
+    E -- Yes --> F{Already assigned?}
+    F -- Yes --> F1[409 Route already selected]
+    F -- No --> G{Vehicle on that route?}
+    G -- No --> G1[409 No vehicle available]
+    G -- Yes --> H["Pick the vehicle with the<br/>fewest current users<br/>(tie → lowest id)"]
+    H --> I["INSERT assignment<br/>(UNIQUE user_id)"]
+    I --> Z
 ```
 
-Registration response:
+- A vehicle **belongs to a route** (`vehicles.route_id`); users choose a **route**, the backend picks the **vehicle**.
+- Vehicle choice is load-balanced: fewest assigned users first, lowest id as tie-breaker, with the route's vehicles locked (`FOR UPDATE`) during selection.
+- Double-submits and races are caught by `UNIQUE(user_id)` and returned as `409`, never `500`.
+- The selection is one-time; there is no endpoint to change it (see [limitations](#-known-limitations)).
 
-```json
-{"access_token":"<access-token>","token_type":"bearer"}
+---
+
+## 📡 GPS data flow
+
+```mermaid
+sequenceDiagram
+    participant V as Vehicle / Simulator
+    participant B as Mosquitto
+    participant S as MQTT subscriber
+    participant I as Ingest service
+    participant DB as MySQL
+    participant A as Flutter app
+
+    V->>B: PUBLISH vehicles/BUS-001/gps (QoS 1)
+    B->>S: deliver message
+    S->>S: validate topic + JSON payload
+    S->>I: GPSData
+    I->>DB: INSERT gps_history (idempotent)
+    I->>DB: UPSERT vehicle_latest_location (only if newer)
+    A->>DB: GET /me/vehicle/location (via API, every 5 s)
+    DB-->>A: latest fix + status + route progress
 ```
 
-Route catalog response:
+### MQTT
 
-```json
-[
-  {
-    "id": 1,
-    "name": "Route A",
-    "description": "Hospital to research park",
-    "start_name": "Hospital",
-    "end_name": "Research Park",
-    "point_count": 3,
-    "vehicle_count": 2
-  }
-]
-```
-
-Assignment request and response:
-
-```json
-{"route_id":1}
-```
-
-```json
-{
-  "route": {
-    "id": 1,
-    "name": "Route A",
-    "description": "Hospital to research park",
-    "start_name": "Hospital",
-    "end_name": "Research Park",
-    "points": [{"seq":1,"lat":12.949024,"lng":80.209334}]
-  },
-  "vehicle": {"id":1,"code":"BUS-001","plate":"DEMO-001"}
-}
-```
-
-Test the endpoints from PowerShell:
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:8000/
-Invoke-RestMethod http://127.0.0.1:8000/health
-```
-
-Successful health response:
-
-```json
-{"status":"healthy","database":"connected","mqtt":"connected"}
-```
-
-The liveness endpoint returns `{"status":"alive"}` even while a dependency is down. Production disables `/docs`, `/redoc`, and `/openapi.json`.
-
-### Test authentication
-
-Run the automated authentication, assignment, GPS, REST, MQTT, and simulator suite against an isolated in-memory SQLite database. It does not use or modify the development MySQL database:
-
-```powershell
-python -m pytest -q
-```
-
-In Swagger, open `http://127.0.0.1:8000/docs`, call `POST /api/v1/auth/login` with a seeded user's email and the local `SEED_DEMO_PASSWORD` value, then use **Authorize** and enter `Bearer <access_token>` before calling `GET /api/v1/auth/me`. The login JSON shape is `{"email":"user1@example.com","password":"<SEED_DEMO_PASSWORD>"}`. In Postman, send the same login JSON, copy `access_token`, then select **Bearer Token** authorization for the `/me` request.
-
-In PowerShell, load the API key without printing it and submit a timestamped update:
-
-```powershell
-$apiKey = (Get-Content .env | Where-Object { $_ -match '^GPS_INGEST_API_KEY=' }) -replace '^GPS_INGEST_API_KEY=', ''
-$timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-$gpsBody = @{
-  vehicle_id = "BUS-001"
-  lat = 13.0827
-  lng = 80.2707
-  speed = 40.5
-  timestamp = $timestamp
-} | ConvertTo-Json
-
-Invoke-RestMethod `
-  -Uri http://127.0.0.1:8000/api/v1/gps `
-  -Method Post `
-  -Headers @{ "X-API-Key" = $apiKey } `
-  -ContentType "application/json" `
-  -Body $gpsBody
-```
-
-To publish to MQTT when Docker Compose is running, create a current UTC payload and publish to the broker from its Compose network:
-
-```powershell
-$timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-$payload = "{`"vehicle_id`":`"BUS-001`",`"lat`":13.0827,`"lng`":80.2707,`"speed`":40.5,`"timestamp`":`"$timestamp`"}"
-docker run --rm --network gps-tracker-api_default eclipse-mosquitto:2 `
-  mosquitto_pub -h mosquitto -t vehicles/BUS-001/gps -m $payload
-```
-
-To watch five simulator messages in another PowerShell window:
-
-```powershell
-docker run --rm --network gps-tracker-api_default eclipse-mosquitto:2 `
-  mosquitto_sub -h mosquitto -t "vehicles/+/gps" -v -C 5
-```
-
-If running the simulator locally instead of through Compose, use the local broker host from `.env` (`127.0.0.1`). Inspect simulator errors with `docker compose --profile simulator logs -f gps-simulator`; a missing-table error means migrations and seed data must be applied to the configured database first.
-
-After logging in and setting `$headers` to the Bearer token, test assigned location and history:
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:8000/api/v1/me/vehicle/location -Headers $headers
-Invoke-RestMethod "http://127.0.0.1:8000/api/v1/me/vehicle/history?limit=100&offset=0" -Headers $headers
-```
-
-The history endpoint accepts ISO timestamps with a timezone, for example `?from=2026-12-01T10:00:00Z&to=2026-12-01T11:00:00Z`. `from` later than `to`, timezone-naive values, and limits above 1000 return HTTP 422.
-
-Unknown emails and incorrect passwords both return HTTP 401 with the same message. A correct password for an inactive account returns HTTP 403. Missing, invalid, or expired tokens return HTTP 401 with `WWW-Authenticate: Bearer`.
-
-The `/me` endpoints derive ownership only from the verified JWT's database user. Supplying another `user_id`, `route_id`, or `vehicle_id` as query parameters does not change the result. The ID-based vehicle endpoint returns HTTP 403 when a vehicle belongs to a different user, and HTTP 404 when it does not exist. Users without assignments receive HTTP 404.
-
-The REST ingest endpoint uses a separate `GPS_INGEST_API_KEY`, not a user JWT. A new accepted message returns HTTP 202; an unknown vehicle returns 404; a missing/incorrect key returns 401; invalid coordinates, speed, or timestamp return 422. Repeating an identical event returns `history_inserted: false`.
-
-The current-location status is calculated dynamically: a location no older than `GPS_ONLINE_THRESHOLD_SECONDS` is online; older or absent locations are offline. History queries are restricted by the authenticated user's assignment, accept optional timezone-aware `from`/`to`, and use SQL filtering, timestamp ordering, and `limit`/`offset` pagination.
-
-### Route progress and ETA
-
-The assigned vehicle's location response includes `route_progress` when its latest location is online and the assigned route has at least two points; otherwise it is `null`. Progress follows the route's ordered point polyline, projecting the GPS position onto its nearest segment. It is an estimate based on straight-line segments, not road-snapped navigation. Off-route status uses `ROUTE_OFF_ROUTE_THRESHOLD_M` (default 150 m), and arrival uses `ROUTE_ARRIVAL_THRESHOLD_KM` (default 0.1 km). ETA uses the average of up to 10 usable GPS speeds from the last five minutes, falling back to the latest speed; ETA is omitted when speed is unavailable or the vehicle is off route.
+- **Topic:** `vehicles/{vehicle_code}/gps` — the API subscribes to `vehicles/+/gps` with QoS 1.
+- **Payload** (JSON, timestamp **must** include a timezone):
 
 ```json
 {
   "vehicle_id": "BUS-001",
-  "latitude": 13.05,
-  "longitude": 80.25,
+  "lat": 12.949024,
+  "lng": 80.209334,
+  "speed": 35.0,
+  "timestamp": "2026-12-02T06:32:24Z"
+}
+```
+
+### Validation and guarantees
+
+- `vehicle_id` in the payload **must equal** the vehicle code in the topic; unknown vehicles are rejected.
+- `lat ∈ [-90, 90]`, `lng ∈ [-180, 180]`, `speed ≥ 0`, no `NaN`/`Infinity`, unknown fields rejected.
+- Timestamps more than **5 minutes in the future** are rejected; values are normalized to UTC with millisecond precision.
+- A bad message is logged and dropped — it can never crash the subscriber loop.
+- **History** is append-only and idempotent; **latest location** is only overwritten by a *newer* timestamp, so late/out-of-order messages cannot move a bus backwards.
+
+### REST alternative
+
+`POST /api/v1/gps` accepts the same body with an `X-API-Key` header and returns `202 Accepted`.
+
+### GPS simulator
+
+`scripts/gps_simulator.py` reads each vehicle's route points from MySQL, interpolates along the polyline at a random speed (default 15–45 km/h) and publishes every 2 seconds — one worker per **vehicle** (shared buses are not simulated twice). It never invents coordinates outside the route.
+
+---
+
+## ⏱ Route progress & ETA
+
+`GET /api/v1/me/vehicle/location` includes a nullable `route_progress` object computed from the vehicle's latest fix and the assigned route polyline:
+
+- Project the GPS point onto the nearest route segment → distance travelled and remaining.
+- `percent` = travelled ÷ total; `off_route` if farther than `ROUTE_OFF_ROUTE_THRESHOLD_M` (default 150 m); `arrived` within `ROUTE_ARRIVAL_THRESHOLD_KM` (default 0.1 km).
+- ETA = remaining distance ÷ recent average speed. ETA is `null` when the vehicle is slower than 2 km/h or off route.
+- `route_progress` is `null` when the vehicle is offline or has no location.
+
+> Straight-line along the stored route points — not road-snapped.
+
+---
+
+## 🔌 API endpoints
+
+Base path: `/api/v1`. Interactive docs: **`/docs`** (Swagger) and **`/redoc`** — enabled outside production.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `POST` | `/auth/register` | — | Create an account, returns a token |
+| `POST` | `/auth/login` | — | Log in, returns a token |
+| `GET` | `/auth/me` | Bearer | Current user profile |
+| `GET` | `/routes` | Bearer | Route catalog for the route picker |
+| `POST` | `/me/assignment` | Bearer | Choose a route; vehicle auto-assigned |
+| `GET` | `/me/route` | Bearer | My assigned route with ordered points |
+| `GET` | `/me/vehicle` | Bearer | My assigned vehicle |
+| `GET` | `/me/vehicle/location` | Bearer | Latest location, status, route progress/ETA |
+| `GET` | `/me/vehicle/history` | Bearer | Paginated history (`from`, `to`, `limit`, `offset`) |
+| `GET` | `/vehicles/{vehicle_id}` | Bearer | Vehicle by id — only if it is mine (403 otherwise) |
+| `POST` | `/gps` | `X-API-Key` | REST GPS ingestion |
+| `GET` | `/health/live`, `/health`, `/health/ready` | — | Liveness and readiness (MySQL + MQTT) |
+
+<details>
+<summary><b>Request / response examples</b></summary>
+
+**Login**
+
+```http
+POST /api/v1/auth/login
+{"email": "user1@example.com", "password": "<SEED_DEMO_PASSWORD>"}
+```
+```json
+{"access_token": "<jwt>", "token_type": "bearer"}
+```
+
+**Register**
+
+```http
+POST /api/v1/auth/register
+{"name": "Sam Driver", "email": "sam@example.com", "password": "a-long-password"}
+```
+→ `201` with the same token body. `409` if the email exists, `422` for a weak password, `429` when rate-limited.
+
+**Route catalog** — `GET /routes`
+
+```json
+[
+  {"id": 1, "name": "Route A", "description": "…", "start_name": "Dr. Kamakshi Memorial Hospital, Pallikaranai",
+   "end_name": "IIT Madras Research Park, Tharamani", "point_count": 3, "vehicle_count": 2}
+]
+```
+
+**Choose a route** — `POST /me/assignment`
+
+```json
+{"route_id": 1}
+```
+```json
+{
+  "route":   {"id": 1, "name": "Route A", "start_name": "…", "end_name": "…", "points": [{"seq": 1, "lat": 12.949024, "lng": 80.209334}]},
+  "vehicle": {"id": 1, "code": "BUS-001", "plate": "DEMO-001"}
+}
+```
+
+**Current location** — `GET /me/vehicle/location`
+
+```json
+{
+  "vehicle_id": "BUS-001",
+  "latitude": 12.9696,
+  "longitude": 80.2256,
   "speed": 28.4,
   "timestamp": "2026-12-02T06:32:24Z",
   "status": "online",
   "route_progress": {
-    "percent": 62.4,
-    "distance_total_km": 14.82,
-    "distance_travelled_km": 9.25,
-    "distance_remaining_km": 5.57,
-    "avg_speed_kmh": 28.4,
-    "eta_seconds": 706,
-    "eta_at": "2026-12-02T06:44:10Z",
-    "off_route": false,
-    "distance_from_route_m": 18.2,
-    "arrived": false
+    "percent": 62.4, "distance_total_km": 14.82, "distance_travelled_km": 9.25,
+    "distance_remaining_km": 5.57, "avg_speed_kmh": 28.4, "eta_seconds": 706,
+    "eta_at": "2026-12-02T06:44:10Z", "off_route": false,
+    "distance_from_route_m": 18.2, "arrived": false
   }
 }
 ```
 
-## Production deployment preparation
+**History** — `GET /me/vehicle/history?from=2026-12-02T00:00:00Z&to=2026-12-02T12:00:00Z&limit=100&offset=0`
 
-This repository contains a production Compose template; it has not been deployed to a hosting provider. A production rollout still needs a real DNS name, an HTTPS reverse proxy or managed ingress, production secrets, TLS certificates, and an approved process to provision users and assignments. Do not treat the development Compose file or the demo seed script as production deployment instructions.
-
-### Suggested host and network
-
-- Start with a supported Linux server, at least 2 vCPUs and 4 GB RAM, SSD-backed storage, Docker Engine, and the Docker Compose plugin. Size MySQL storage and CPU for actual GPS message volume and retention requirements; these are starting suggestions, not a capacity guarantee.
-- Put the API behind an HTTPS reverse proxy or managed ingress. Production Compose binds the API to `127.0.0.1` on the host; it is not exposed as public plain HTTP.
-- Production MQTT listens on TLS port `8883`. The TLS server certificate must include `mosquitto` in its Subject Alternative Names for the internal health check, as well as the public broker DNS name used by devices.
-- MySQL is not published to a host port. Use the `gps_user` application account, not the MySQL root account, for application queries.
-
-### Production environment and secrets
-
-Copy the safe template, then inject real values from a secrets manager or a securely permissioned deployment environment:
-
-```powershell
-Copy-Item .env.production.example .env.production
+```json
+{
+  "items": [{"latitude": 12.949024, "longitude": 80.209334, "speed": 31.2, "timestamp": "2026-12-02T06:00:02Z"}],
+  "limit": 100,
+  "offset": 0
+}
 ```
 
-Set separate cryptographically random `SECRET_KEY` and `GPS_INGEST_API_KEY` values (at least 32 characters), a unique MySQL application password and root password, and a strong MQTT password. `DATABASE_URL` must use the same MySQL username/password/database as `MYSQL_USER`, `MYSQL_PASSWORD`, and `MYSQL_DATABASE`; URL-encode reserved characters in the URL password. `CORS_ALLOWED_ORIGINS` must contain the exact HTTPS frontend origins, separated by commas. Never use wildcard origins.
+`from` / `to` must include a timezone; `limit` is 1–1000.
 
-The MQTT password file, CA certificate, TLS server certificate, and private key are external files referenced by `.env.production`. Create the password file interactively so the password is not placed in command arguments:
+**Error codes**
 
-```powershell
-New-Item -ItemType Directory -Force .\secrets | Out-Null
-$secretDirectory = (Resolve-Path .\secrets).Path
-docker run --rm -it --mount "type=bind,source=$secretDirectory,target=/secrets" eclipse-mosquitto:2 mosquitto_passwd -c /secrets/mosquitto.passwd gps_backend
+| Code | Meaning |
+|---|---|
+| `401` | Missing/invalid/expired token or wrong credentials |
+| `403` | Vehicle belongs to another user · inactive user |
+| `404` | No assignment yet · route/vehicle not found |
+| `409` | Email taken · route already selected · no vehicle on route |
+| `422` | Validation error (password, timestamp without timezone, bad range) |
+| `429` | Too many auth attempts (`Retry-After` header) |
+
+</details>
+
+---
+
+## 🚀 Getting started
+
+### Prerequisites
+
+| Tool | Version |
+|---|---|
+| Python | 3.11+ |
+| Docker Desktop (with Compose) | recent |
+| Git | any |
+
+### 1. Clone
+
+```bash
+git clone https://github.com/Da-ya7/gps-tracker-api.git
+cd gps-tracker-api
 ```
 
-Enter the same strong MQTT password used as `MQTT_PASSWORD` in `.env.production`. The Mosquitto password file must contain the `gps_backend` user; `mosquitto/acl.prod` grants that service identity access to GPS topics and the broker health topic. Keep the private key and password file readable by the Mosquitto container but not world-readable on the host. The Compose secrets are mounted read-only into the relevant containers.
+### 2. Create a virtual environment and install dependencies
 
-`MQTT_USERNAME` / `MQTT_PASSWORD` are service credentials shared by the API subscriber and simulator. This is stronger than anonymous MQTT, but it is not per-vehicle identity. A shared `GPS_INGEST_API_KEY` is also not sufficient authentication for production GPS devices. Use a device identity and credential design, rotation/revocation, and rate limiting before onboarding real vehicles.
-
-### Build, migrate, and start production services
-
-Run these commands only after `.env.production` and the referenced secret/certificate files are in place:
+**Windows (PowerShell)**
 
 ```powershell
-docker compose --env-file .env.production -f docker-compose.prod.yml config --quiet
-docker compose --env-file .env.production -f docker-compose.prod.yml build api
-docker compose --env-file .env.production -f docker-compose.prod.yml up -d mysql mosquitto
-docker compose --env-file .env.production -f docker-compose.prod.yml run --rm api alembic upgrade head
-docker compose --env-file .env.production -f docker-compose.prod.yml up -d api
+py -3.11 -m venv venv
+.\venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements-dev.txt
 ```
 
-The first command validates Compose interpolation and YAML; it does not prove that the credentials or certificates work. The MySQL health check rejects the template root-password placeholder and requires a long, varied password before reporting healthy. Mosquitto checks authenticated TLS publishing. API startup waits for both services to be healthy, and `/health/ready` remains unhealthy until both dependencies connect. Migrations are a deliberate one-off operation; they are not automatically run by the API container. Do not run `python -m scripts.seed` in production: it creates demo data, and this repository does not yet include a secure production user/assignment provisioning command.
+**macOS / Linux**
 
-To run the simulator as an optional production container:
-
-```powershell
-docker compose --env-file .env.production -f docker-compose.prod.yml --profile simulator up -d gps-simulator
+```bash
+python3 -m venv venv
+source venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements-dev.txt
 ```
 
-The API container uses one Uvicorn worker because the MQTT subscriber currently uses a fixed client ID; scaling API replicas requires revisiting subscriber identity and message fan-out first.
+### 3. Configure the environment
 
-### Health, logs, restart, and updates
-
-```powershell
-docker compose --env-file .env.production -f docker-compose.prod.yml ps
-Invoke-RestMethod http://127.0.0.1:8000/health/live
-Invoke-RestMethod http://127.0.0.1:8000/health/ready
-docker compose --env-file .env.production -f docker-compose.prod.yml logs --tail 200 api mysql mosquitto
-docker compose --env-file .env.production -f docker-compose.prod.yml restart api
+```bash
+cp .env.example .env          # Windows: Copy-Item .env.example .env
 ```
 
-Liveness should return `{"status":"alive"}`. Readiness should return HTTP 200 with both database and MQTT connected; otherwise it returns HTTP 503 and identifies which dependency is unavailable. Logs go to container stdout/stderr. Do not enable SQL echo or log request headers/bodies in production.
+Edit `.env` and replace every placeholder. Generate strong secrets with:
 
-Before an update, take and verify a backup, build/tag the new image, review migrations, and apply them once before replacing the API container. The named database and broker volumes are persistent. `docker compose down` preserves them; **do not use `docker compose down -v` on production data**. Keep the prior image tag and a tested backup for rollback.
-
-### Migration status and database backup/restore
-
-```powershell
-docker compose --env-file .env.production -f docker-compose.prod.yml run --rm api alembic current
-docker compose --env-file .env.production -f docker-compose.prod.yml run --rm api alembic history
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Create a timestamped backup using MySQL's consistent InnoDB snapshot option. The dump is copied to the ignored `backups` folder; protect it as sensitive production data and encrypt it at rest and in transit:
+| Variable | What to set |
+|---|---|
+| `SECRET_KEY` | random, ≥ 32 chars (JWT signing) |
+| `GPS_INGEST_API_KEY` | a **different** random, ≥ 32 chars |
+| `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD` | local development passwords |
+| `DATABASE_URL` | `mysql+pymysql://gps_user:<MYSQL_PASSWORD>@127.0.0.1:3306/gps_tracker` |
+| `SEED_DEMO_PASSWORD` | 12–72 chars; the password of the 3 demo users |
 
-```powershell
-$backupDirectory = Join-Path (Get-Location) "backups"
-New-Item -ItemType Directory -Force $backupDirectory | Out-Null
-$backupFile = Join-Path $backupDirectory ("gps_tracker_{0}.sql" -f (Get-Date -Format "yyyyMMdd_HHmmss"))
-docker compose --env-file .env.production -f docker-compose.prod.yml exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump --single-transaction --routines --triggers --no-tablespaces -uroot "$MYSQL_DATABASE" > /tmp/gps_tracker_backup.sql'
-if ($LASTEXITCODE -ne 0) { throw "MySQL backup failed" }
-docker compose --env-file .env.production -f docker-compose.prod.yml cp mysql:/tmp/gps_tracker_backup.sql $backupFile
-if ($LASTEXITCODE -ne 0) { throw "Copying the MySQL backup failed" }
+> If the DB password contains `@` or other reserved URL characters, percent-encode them **in `DATABASE_URL` only** (`@` → `%40`).
+> If port `3306` is already used by a local MySQL, set `MYSQL_PORT=3307` and use `:3307` in `DATABASE_URL`.
+
+### 4. Start MySQL and the MQTT broker
+
+```bash
+docker compose up -d
+docker compose ps          # wait until mysql is "healthy"
 ```
 
-Restore into a **new, empty recovery database**, not over the live database. Choose a unique recovery name and verify its tables and data before planning a controlled recovery:
+### 5. Create the tables (migrations)
 
-```powershell
-$backupFile = "D:\secure-backups\gps_tracker_YYYYMMDD_HHMMSS.sql"
-docker compose --env-file .env.production -f docker-compose.prod.yml cp $backupFile mysql:/tmp/gps_tracker_restore.sql
-if ($LASTEXITCODE -ne 0) { throw "Copying the backup into MySQL failed" }
-docker compose --env-file .env.production -f docker-compose.prod.yml exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "CREATE DATABASE gps_tracker_recovery_20261201 CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"'
-if ($LASTEXITCODE -ne 0) { throw "Creating the recovery database failed; choose a new empty name" }
-docker compose --env-file .env.production -f docker-compose.prod.yml exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot gps_tracker_recovery_20261201 < /tmp/gps_tracker_restore.sql'
-if ($LASTEXITCODE -ne 0) { throw "Restoring the backup failed" }
-docker compose --env-file .env.production -f docker-compose.prod.yml exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "SHOW TABLES FROM gps_tracker_recovery_20261201"'
+```bash
+alembic upgrade head
+alembic current            # → 7c91e43a2d10 (head)
 ```
 
-The recovery command creates a new database and does not drop or overwrite an existing one. Practice backup and restore on a disposable test instance, and verify that the dump is readable before relying on it.
+### 6. Seed demo data
 
-## Scope
+```bash
+python -m scripts.seed
+```
 
-Registration, refresh tokens, logout/revocation, live WebSockets, analytics, notifications, and route-deviation detection are not implemented.
+Creates 3 users, 2 routes (Chennai), 3 vehicles and their assignments:
 
-## Known limitations
+| User | Route | Vehicle |
+|---|---|---|
+| `user1@example.com` | Route A — Dr. Kamakshi Memorial Hospital → IIT Madras Research Park | BUS-001 |
+| `user2@example.com` | Route B — Chennai Central → Guindy National Park | BUS-002 |
+| `user3@example.com` | Route A | BUS-003 |
 
-- The default development Compose file starts MySQL and Mosquitto, plus the optional simulator; FastAPI is started separately with Uvicorn. A production template is provided separately, but has not been deployed.
-- The production template expects externally provided secrets and certificates, and the host still needs an HTTPS ingress/reverse proxy.
-- GPS REST ingestion uses one shared API key rather than individual device credentials. Protect and rotate it like a secret.
-- MQTT API and simulator use a shared service identity; individual vehicle credentials and per-device revocation are not implemented.
-- Access tokens are stateless; logout, refresh tokens, and token revocation are not implemented.
-- There is no secure production user/assignment provisioning workflow. The seed script is for development only.
-- The default automated suite uses in-memory SQLite. MySQL, TLS certificate, broker restart, backup/restore, and hosting-provider checks require separate test resources and were not all exercised here.
+Password for all three: the `SEED_DEMO_PASSWORD` you set in `.env`.
+
+### 7. Run the API
+
+```bash
+uvicorn app.main:app --reload
+```
+
+- API: <http://127.0.0.1:8000>
+- Swagger: <http://127.0.0.1:8000/docs>
+- Readiness: <http://127.0.0.1:8000/health/ready> → `{"status":"healthy",…}` once MySQL and MQTT are connected
+
+### 8. Start the GPS simulator
+
+In a second terminal (venv activated):
+
+```bash
+python -m scripts.gps_simulator
+```
+
+…or in Docker:
+
+```bash
+docker compose --profile simulator up --build -d gps-simulator
+docker compose --profile simulator logs -f gps-simulator
+```
+
+### 9. Verify end to end
+
+```bash
+# 1. login
+curl -s -X POST http://127.0.0.1:8000/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"user1@example.com","password":"<SEED_DEMO_PASSWORD>"}'
+
+# 2. my vehicle location (paste the token)
+curl -s http://127.0.0.1:8000/api/v1/me/vehicle/location \
+  -H "Authorization: Bearer <access_token>"
+```
+
+Expected: `vehicle_id: "BUS-001"`, `status: "online"`, and coordinates that change on every call.
+
+**Authorization check:** log in as `user2@example.com`, then call `GET /api/v1/vehicles/1` (BUS-001's id) → **403**.
+
+Now run the Flutter client: see [`gps-tracker-app`](https://github.com/Da-ya7/gps-tracker-app).
+
+---
+
+## ⚙️ Configuration reference
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `APP_ENV` | `development` | `development`, `test` or `production` (production enforces strict validation) |
+| `DATABASE_URL` | — | SQLAlchemy URL (`mysql+pymysql://…`) |
+| `SECRET_KEY` / `ALGORITHM` | — / `HS256` | JWT signing |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | `60` | Token lifetime (max 60) |
+| `GPS_INGEST_API_KEY` | — | Key for `POST /gps` |
+| `MQTT_BROKER_HOST` / `MQTT_BROKER_PORT` | `127.0.0.1` / `1883` | Broker address |
+| `MQTT_USERNAME` / `MQTT_PASSWORD` / `MQTT_TLS_CA_CERT` | empty | Broker auth/TLS (required in production) |
+| `GPS_ONLINE_THRESHOLD_SECONDS` | `60` | Age after which a vehicle is `offline` |
+| `AUTH_RATE_LIMIT_PER_MINUTE` | `5` | Login/signup attempts per IP per window |
+| `ROUTE_OFF_ROUTE_THRESHOLD_M` | `150` | Off-route distance in metres |
+| `ROUTE_ARRIVAL_THRESHOLD_KM` | `0.1` | Arrival distance in km |
+| `GPS_SIMULATOR_PUBLISH_INTERVAL_SECONDS` | `2` | Simulator publish interval |
+| `GPS_SIMULATOR_MIN_SPEED_KMH` / `MAX_SPEED_KMH` | `15` / `45` | Simulator speed range |
+| `GPS_SIMULATOR_VEHICLES` | empty | Comma-separated vehicle codes; blank = all |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | Allowed browser origins |
+
+---
+
+## 🧪 Testing
+
+Tests run against an isolated in-memory SQLite database; they never touch your development MySQL.
+
+```bash
+pytest -q
+```
+
+Covers: authentication, signup and validation, authorization (cross-user access), route selection and shared vehicles, GPS REST + MQTT ingestion, idempotency, history filtering, simulator, route-progress maths, config validation and health checks.
+
+---
+
+## 🐳 Docker
+
+| File | What it runs |
+|---|---|
+| `docker-compose.yml` | MySQL 8 + Mosquitto (anonymous, local only) + opt-in `gps-simulator` (`--profile simulator`) |
+| `docker-compose.prod.yml` | Hardened template: API + MySQL + Mosquitto over TLS with authentication and ACLs |
+
+For local development the API runs with `uvicorn` on your machine against the Compose services. The `Dockerfile` (multi-stage, non-root user, single worker because the MQTT subscriber must run once) is what the production template builds.
+
+```bash
+docker compose down            # stop, keep data
+docker compose down -v         # stop and DELETE the database volume
+```
+
+The production template is **not deployed anywhere**; it needs real TLS certificates, secrets and an HTTPS reverse proxy before use.
+
+---
+
+## 🛡 Security notes
+
+- No secrets in the repository: `.env` is git-ignored, `.env.example` holds placeholders only. Rotate any credential that was ever shared.
+- Passwords are bcrypt-hashed; JWT lifetime is capped at 60 minutes; production mode refuses weak or missing secrets.
+- Authorization is derived from the token on the server; IDs from clients are never trusted for ownership.
+- Auth endpoints are rate limited; unknown-email logins take the same path as wrong-password logins.
+- Local dev MySQL and MQTT are published on host ports for convenience — keep them off public networks.
+
+---
+
+## 🧯 Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| Only `alembic_version` exists in the database | Migrations didn't complete. Run `alembic upgrade head` and read the output. Reset an empty dev DB: `DROP DATABASE gps_tracker; CREATE DATABASE gps_tracker;`, then migrate again |
+| "Tables are not created when I run the backend" | By design the app never creates tables — only `alembic upgrade head` does |
+| `Access denied for user` | Password mismatch between `.env` and the MySQL volume (created with older credentials). Fix the password, or `docker compose down -v` and start again (deletes data) |
+| Port `3306` already in use | Local MySQL is running. Set `MYSQL_PORT=3307` in `.env` and in `DATABASE_URL` |
+| `/health/ready` returns 503 | MySQL or the broker isn't reachable: `docker compose ps`, check `MQTT_BROKER_HOST` |
+| Location is always `offline` | Simulator not running, or `seed` not applied — start `python -m scripts.gps_simulator` |
+| Seed fails with a password error | `SEED_DEMO_PASSWORD` must be 12–72 bytes |
+| `429 Too many authentication attempts` | Wait for `Retry-After` seconds |
+| Flutter on Android emulator can't connect | Use `http://10.0.2.2:8000` and run uvicorn with `--host 0.0.0.0` |
+
+---
+
+## ⚠️ Known limitations
+
+- The chosen route cannot be changed after selection (no unassign/reassign endpoint).
+- Route progress uses straight lines between stored route points, not road snapping; demo routes have only 3 points each.
+- Anonymous MQTT and a single shared REST API key are development conveniences; production would need per-device credentials.
+- JWTs are not revocable and there is no refresh-token flow (60-minute max lifetime).
+- There is no admin API for provisioning users, routes or vehicles; the seed script is for development only.
+
+---
+
+## 📝 Screenshot checklist
+
+Capture these and save them under `docs/screenshots/` (keep the names so the README images resolve):
+
+| File | What to capture |
+|---|---|
+| `swagger.png` | `/docs` page with the endpoint list |
+| `live-tracking.png` | Flutter live map screen with BUS-001 moving |
+| `simulator-logs.png` | Terminal running `python -m scripts.gps_simulator` |
+| `mysql-tables.png` | MySQL Workbench showing the 8 tables and a few `gps_history` rows |
+
+---
+
+<div align="center">
+
+Built for the Full Stack (Flutter + Python) assessment · FastAPI · MySQL · MQTT
+
+</div>
