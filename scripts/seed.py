@@ -29,24 +29,27 @@ USER_DATA = (
 ROUTE_DATA: tuple[RouteSeedData, ...] = (
     {
         "name": "Route A",
-        "description": "Seattle downtown to Seattle-Tacoma International Airport",
-        "start_name": "Seattle City Hall",
-        "end_name": "Seattle-Tacoma International Airport",
+        "description": (
+            "Dr. Kamakshi Memorial Hospital, Pallikaranai to IIT Madras Research "
+            "Park, No. 11, First Floor, E-Block, Kanagam Road, Tharamani"
+        ),
+        "start_name": "Dr. Kamakshi Memorial Hospital, Pallikaranai",
+        "end_name": "IIT Madras Research Park, Tharamani",
         "points": (
-            (Decimal("47.606200"), Decimal("-122.332100")),
-            (Decimal("47.540800"), Decimal("-122.293400")),
-            (Decimal("47.450200"), Decimal("-122.308800")),
+            (Decimal("12.949024"), Decimal("80.209334")),
+            (Decimal("12.969600"), Decimal("80.225600")),
+            (Decimal("12.990190"), Decimal("80.241877")),
         ),
     },
     {
         "name": "Route B",
-        "description": "Seattle downtown to Bellevue",
-        "start_name": "Seattle City Hall",
-        "end_name": "Bellevue Transit Center",
+        "description": "Chennai Central to Guindy National Park",
+        "start_name": "Chennai Central",
+        "end_name": "Guindy National Park",
         "points": (
-            (Decimal("47.606200"), Decimal("-122.332100")),
-            (Decimal("47.615000"), Decimal("-122.203000")),
-            (Decimal("47.610100"), Decimal("-122.201500")),
+            (Decimal("13.082700"), Decimal("80.270700")),
+            (Decimal("13.040500"), Decimal("80.251000")),
+            (Decimal("13.006700"), Decimal("80.220600")),
         ),
     },
 )
@@ -98,6 +101,10 @@ def get_or_create_route(session: Session, route_data: RouteSeedData) -> Route:
         )
         session.add(route)
         session.flush()
+    else:
+        route.description = route_data["description"]
+        route.start_name = route_data["start_name"]
+        route.end_name = route_data["end_name"]
     return route
 
 
@@ -157,6 +164,9 @@ def seed_data() -> None:
                                 lng=longitude,
                             )
                         )
+                    else:
+                        point.lat = latitude
+                        point.lng = longitude
 
             assignment_data = (
                 ("user1@example.com", "Route A", "BUS-001"),

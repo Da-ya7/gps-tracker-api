@@ -159,7 +159,7 @@ GPS timestamps must include a timezone. The API normalizes them to UTC, stores n
 
 ### GPS simulator
 
-The simulator reads vehicle assignments and their route points from MySQL, orders points by `route_points.seq`, and skips vehicles whose assigned route has fewer than two usable points. It interpolates along route segments using elapsed time and a configurable speed in km/h; it does not invent coordinates. Each vehicle runs in its own worker and publishes the Phase 5 payload to `vehicles/{vehicle_code}/gps`.
+The simulator reads vehicle assignments and their route points from MySQL, orders points by `route_points.seq`, and skips vehicles whose assigned route has fewer than two usable points. The demo routes seeded by `python -m scripts.seed` are based in Chennai: Route A runs from Dr. Kamakshi Memorial Hospital in Pallikaranai to IIT Madras Research Park in Tharamani, and Route B runs from Chennai Central to Guindy National Park. Rerun the seed command to update these demo routes in an existing database. The simulator interpolates along route segments using elapsed time and a configurable speed in km/h; it does not invent coordinates. Each vehicle runs in its own worker and publishes the Phase 5 payload to `vehicles/{vehicle_code}/gps`.
 
 Defaults are a two-second publish interval and a speed range of 15–45 km/h. Override them with `GPS_SIMULATOR_PUBLISH_INTERVAL_SECONDS`, `GPS_SIMULATOR_MIN_SPEED_KMH`, and `GPS_SIMULATOR_MAX_SPEED_KMH`. To run only selected vehicles, set `GPS_SIMULATOR_VEHICLES=BUS-001,BUS-002`. Database read failures are retried with a capped backoff; Paho automatically retries MQTT connections.
 

@@ -20,6 +20,16 @@ def test_seed_is_idempotent_and_hashes_environment_password(
     )
 
     seed_module.seed_data()
+
+    with session_factory() as session:
+        route = session.scalar(select(Route).where(Route.name == "Route A"))
+        assert route is not None
+        route.description = "Outdated route"
+        route.start_name = "Old start"
+        route.route_points[0].lat = 47.6062
+        route.route_points[0].lng = -122.3321
+        session.commit()
+
     seed_module.seed_data()
 
     with session_factory() as session:
@@ -28,6 +38,21 @@ def test_seed_is_idempotent_and_hashes_environment_password(
         assert session.scalar(select(func.count()).select_from(RoutePoint)) == 6
         assert session.scalar(select(func.count()).select_from(Vehicle)) == 3
         assert session.scalar(select(func.count()).select_from(Assignment)) == 3
+        route_a = session.scalar(select(Route).where(Route.name == "Route A"))
+        assert route_a is not None
+        assert route_a.start_name == "Dr. Kamakshi Memorial Hospital, Pallikaranai"
+        assert route_a.end_name == "IIT Madras Research Park, Tharamani"
+        assert (
+            float(route_a.route_points[0].lat),
+            float(route_a.route_points[0].lng),
+        ) == (12.949024, 80.209334)
+        assert (
+            float(route_a.route_points[-1].lat),
+            float(route_a.route_points[-1].lng),
+        ) == (12.99019, 80.241877)
+        route_b = session.scalar(select(Route).where(Route.name == "Route B"))
+        assert route_b is not None
+        assert route_b.end_name == "Guindy National Park"
         seeded_user = session.scalar(
             select(User).where(User.email == "user1@example.com")
         )
