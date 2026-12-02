@@ -19,6 +19,7 @@ def record_gps(
     vehicle_id: str,
     timestamp: datetime,
     latitude: float,
+    speed: float = 40.5,
 ) -> None:
     ingest_gps_data(
         session,
@@ -26,7 +27,7 @@ def record_gps(
             vehicle_id=vehicle_id,
             lat=latitude,
             lng=80.2707,
-            speed=40.5,
+            speed=speed,
             timestamp=timestamp,
         ),
     )
@@ -51,6 +52,7 @@ def test_current_location_returns_offline_when_no_record_exists(
         "speed": None,
         "timestamp": None,
         "status": "offline",
+        "route_progress": None,
     }
 
 
@@ -73,9 +75,17 @@ def test_current_location_is_online_for_recent_update(
     )
 
     assert response.status_code == 200
-    assert response.json()["status"] == "online"
-    assert response.json()["latitude"] == 13.0827
-    assert response.json()["vehicle_id"] == "BUS-001"
+    body = response.json()
+    assert body["status"] == "online"
+    assert body["latitude"] == 13.0827
+    assert body["longitude"] == 80.2707
+    assert body["speed"] == 40.5
+    assert body["timestamp"] is not None
+    assert body["vehicle_id"] == "BUS-001"
+    assert body["route_progress"]["percent"] == 0.0
+    assert body["route_progress"]["off_route"] is False
+    assert body["route_progress"]["avg_speed_kmh"] == 40.5
+    assert body["route_progress"]["eta_at"].endswith("Z")
 
 
 def test_current_location_is_offline_for_old_update(
@@ -99,6 +109,58 @@ def test_current_location_is_offline_for_old_update(
 
     assert response.status_code == 200
     assert response.json()["status"] == "offline"
+    assert response.json()["route_progress"] is None
+
+
+def test_route_progress_uses_only_the_current_users_assigned_route(
+    client: TestClient,
+    session: Session,
+    assignment_data: dict[str, dict[str, object]],
+) -> None:
+    now = datetime.now(timezone.utc)
+    record_gps(session, "BUS-001", now, 13.0827)
+    record_gps(session, "BUS-002", now, 13.0827)
+
+    user1_response = client.get(
+        "/api/v1/me/vehicle/location",
+        headers=headers_for(assignment_data["users"]["user1"]),
+    )
+    user2_response = client.get(
+        "/api/v1/me/vehicle/location",
+        headers=headers_for(assignment_data["users"]["user2"]),
+    )
+
+    assert user1_response.status_code == user2_response.status_code == 200
+    assert user1_response.json()["vehicle_id"] == "BUS-001"
+    assert user1_response.json()["route_progress"]["off_route"] is False
+    assert user2_response.json()["vehicle_id"] == "BUS-002"
+    assert user2_response.json()["route_progress"]["off_route"] is True
+
+
+def test_route_progress_averages_only_latest_ten_recent_usable_speeds(
+    client: TestClient,
+    session: Session,
+    assignment_data: dict[str, dict[str, object]],
+) -> None:
+    user = assignment_data["users"]["user1"]
+    now = datetime.now(timezone.utc)
+    record_gps(session, "BUS-001", now - timedelta(minutes=4), 13.08, 100.0)
+    for sample in range(10):
+        record_gps(
+            session,
+            "BUS-001",
+            now - timedelta(minutes=3, seconds=40 - sample * 20),
+            13.08,
+            20.0,
+        )
+
+    response = client.get(
+        "/api/v1/me/vehicle/location",
+        headers=headers_for(user),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["route_progress"]["avg_speed_kmh"] == 20.0
 
 
 def test_current_location_never_uses_another_users_vehicle_id(

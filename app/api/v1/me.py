@@ -9,6 +9,7 @@ from app.models import User
 from app.schemas.gps import (
     GPSHistoryItem,
     GPSHistoryResponse,
+    RouteProgress,
     VehicleLocationResponse,
 )
 from app.schemas.route import RouteResponse
@@ -79,6 +80,8 @@ def get_my_vehicle_location(
             session,
             current_user.id,
             settings.gps_online_threshold_seconds,
+            off_route_threshold_m=settings.route_off_route_threshold_m,
+            arrival_threshold_km=settings.route_arrival_threshold_km,
         )
     except AssignmentNotFoundError:
         raise HTTPException(
@@ -93,6 +96,14 @@ def get_my_vehicle_location(
         speed=location.speed,
         timestamp=location.timestamp,
         status=location.status,
+        route_progress=(
+            RouteProgress.model_validate(
+                location.route_progress,
+                from_attributes=True,
+            )
+            if location.route_progress is not None
+            else None
+        ),
     )
 
 

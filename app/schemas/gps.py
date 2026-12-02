@@ -62,6 +62,33 @@ class GPSIngestionResponse(BaseModel):
     latest_location_updated: bool
 
 
+class RouteProgress(BaseModel):
+    percent: float = Field(ge=0, le=100, allow_inf_nan=False)
+    distance_total_km: float = Field(ge=0, allow_inf_nan=False)
+    distance_travelled_km: float = Field(ge=0, allow_inf_nan=False)
+    distance_remaining_km: float = Field(ge=0, allow_inf_nan=False)
+    avg_speed_kmh: float | None = Field(default=None, allow_inf_nan=False)
+    eta_seconds: int | None = Field(default=None, ge=0)
+    eta_at: datetime | None
+    off_route: bool
+    distance_from_route_m: float = Field(ge=0, allow_inf_nan=False)
+    arrived: bool
+
+    @field_validator("percent", "avg_speed_kmh", "distance_from_route_m")
+    @classmethod
+    def round_one_decimal(cls, value: float | None) -> float | None:
+        return round(value, 1) if value is not None else None
+
+    @field_validator(
+        "distance_total_km",
+        "distance_travelled_km",
+        "distance_remaining_km",
+    )
+    @classmethod
+    def round_two_decimals(cls, value: float) -> float:
+        return round(value, 2)
+
+
 class VehicleLocationResponse(BaseModel):
     vehicle_id: str
     latitude: float | None
@@ -69,6 +96,7 @@ class VehicleLocationResponse(BaseModel):
     speed: float | None
     timestamp: datetime | None
     status: Literal["online", "offline"]
+    route_progress: RouteProgress | None = None
 
 
 class GPSHistoryItem(BaseModel):

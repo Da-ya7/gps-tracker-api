@@ -47,6 +47,16 @@ class Settings(BaseSettings):
     mqtt_tls_ca_cert: str | None = None
     gps_ingest_api_key: SecretStr = Field(min_length=32)
     gps_online_threshold_seconds: int = Field(default=60, ge=1)
+    route_off_route_threshold_m: float = Field(
+        default=150.0,
+        gt=0,
+        allow_inf_nan=False,
+    )
+    route_arrival_threshold_km: float = Field(
+        default=0.1,
+        gt=0,
+        allow_inf_nan=False,
+    )
     gps_simulator_publish_interval_seconds: float = Field(
         default=2.0,
         gt=0,

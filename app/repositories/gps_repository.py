@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session
 from app.models import GPSHistory, Vehicle, VehicleLatestLocation
 from app.schemas.gps import GPSData
 
+RECENT_GPS_SPEED_LIMIT = 10
+
 
 def get_vehicle_by_code(session: Session, vehicle_code: str) -> Vehicle | None:
     return session.scalar(select(Vehicle).where(Vehicle.code == vehicle_code))
@@ -81,6 +83,25 @@ def get_latest_location(
     vehicle_id: int,
 ) -> VehicleLatestLocation | None:
     return session.get(VehicleLatestLocation, vehicle_id)
+
+
+def get_recent_gps_speeds(
+    session: Session,
+    vehicle_id: int,
+    since_timestamp: datetime,
+    until_timestamp: datetime,
+) -> list[float]:
+    statement = (
+        select(GPSHistory.speed)
+        .where(
+            GPSHistory.vehicle_id == vehicle_id,
+            GPSHistory.ts >= since_timestamp,
+            GPSHistory.ts <= until_timestamp,
+        )
+        .order_by(GPSHistory.ts.desc(), GPSHistory.id.desc())
+        .limit(RECENT_GPS_SPEED_LIMIT)
+    )
+    return [float(speed) for speed in session.scalars(statement)]
 
 
 def upsert_latest_location(

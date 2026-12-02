@@ -107,3 +107,14 @@ def test_development_settings_keep_docs_configuration_compatible() -> None:
 
     assert settings.app_env == "development"
     assert settings.api_docs_enabled is True
+
+
+def test_route_progress_thresholds_must_be_positive() -> None:
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            database_url="sqlite://",
+            secret_key=_secret("development jwt"),
+            gps_ingest_api_key=_secret("development gps"),
+            route_off_route_threshold_m=0,
+        )

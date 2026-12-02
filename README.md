@@ -112,6 +112,8 @@ Set `SECRET_KEY` and `GPS_INGEST_API_KEY` to separate cryptographically random v
 | `MQTT_TLS_CA_CERT` | CA certificate path for verifying the MQTT broker's TLS certificate |
 | `GPS_INGEST_API_KEY` | Separate API key for REST GPS ingestion |
 | `GPS_ONLINE_THRESHOLD_SECONDS` | Age limit for reporting a latest location as online |
+| `ROUTE_OFF_ROUTE_THRESHOLD_M` | Distance threshold for route deviation; defaults to 150 m |
+| `ROUTE_ARRIVAL_THRESHOLD_KM` | Remaining route distance used to mark arrival; defaults to 0.1 km |
 | `GPS_SIMULATOR_PUBLISH_INTERVAL_SECONDS` | Simulator interval per vehicle; defaults to 2 seconds |
 | `GPS_SIMULATOR_MIN_SPEED_KMH`, `GPS_SIMULATOR_MAX_SPEED_KMH` | Simulator speed range in km/h; defaults to 15–45 |
 | `GPS_SIMULATOR_VEHICLES` | Optional comma-separated vehicle codes; blank means all assigned vehicles |
@@ -203,7 +205,7 @@ The API is available at `http://127.0.0.1:8000`. Interactive API documentation i
 | GET | `/api/v1/me/vehicle` | Return only the authenticated user's assigned vehicle |
 | GET | `/api/v1/vehicles/{vehicle_id}` | Return a vehicle only when it belongs to the authenticated user |
 | POST | `/api/v1/gps` | Ingest a GPS event using `X-API-Key` authentication |
-| GET | `/api/v1/me/vehicle/location` | Return the assigned vehicle's latest location and computed status |
+| GET | `/api/v1/me/vehicle/location` | Return the assigned vehicle's latest location, status, and nullable route progress/ETA |
 | GET | `/api/v1/me/vehicle/history` | Return paginated history for the assigned vehicle |
 
 Test the endpoints from PowerShell:
@@ -286,6 +288,33 @@ The `/me` endpoints derive ownership only from the verified JWT's database user.
 The REST ingest endpoint uses a separate `GPS_INGEST_API_KEY`, not a user JWT. A new accepted message returns HTTP 202; an unknown vehicle returns 404; a missing/incorrect key returns 401; invalid coordinates, speed, or timestamp return 422. Repeating an identical event returns `history_inserted: false`.
 
 The current-location status is calculated dynamically: a location no older than `GPS_ONLINE_THRESHOLD_SECONDS` is online; older or absent locations are offline. History queries are restricted by the authenticated user's assignment, accept optional timezone-aware `from`/`to`, and use SQL filtering, timestamp ordering, and `limit`/`offset` pagination.
+
+### Route progress and ETA
+
+The assigned vehicle's location response includes `route_progress` when its latest location is online and the assigned route has at least two points; otherwise it is `null`. Progress follows the route's ordered point polyline, projecting the GPS position onto its nearest segment. It is an estimate based on straight-line segments, not road-snapped navigation. Off-route status uses `ROUTE_OFF_ROUTE_THRESHOLD_M` (default 150 m), and arrival uses `ROUTE_ARRIVAL_THRESHOLD_KM` (default 0.1 km). ETA uses the average of up to 10 usable GPS speeds from the last five minutes, falling back to the latest speed; ETA is omitted when speed is unavailable or the vehicle is off route.
+
+```json
+{
+  "vehicle_id": "BUS-001",
+  "latitude": 13.05,
+  "longitude": 80.25,
+  "speed": 28.4,
+  "timestamp": "2026-12-02T06:32:24Z",
+  "status": "online",
+  "route_progress": {
+    "percent": 62.4,
+    "distance_total_km": 14.82,
+    "distance_travelled_km": 9.25,
+    "distance_remaining_km": 5.57,
+    "avg_speed_kmh": 28.4,
+    "eta_seconds": 706,
+    "eta_at": "2026-12-02T06:44:10Z",
+    "off_route": false,
+    "distance_from_route_m": 18.2,
+    "arrived": false
+  }
+}
+```
 
 ## Production deployment preparation
 
