@@ -24,15 +24,15 @@
 
 ## 📸 Screenshots
 
-> Screenshots below come from the Flutter client talking to this API. Replace the placeholder files in `docs/screenshots/` with your own captures (see the [screenshot checklist](#screenshot-checklist)).
+> Screenshots of the API documentation, live tracking client, and MySQL database.
 
 | Swagger UI (`/docs`) | Live tracking (client) |
 |---|---|
 | ![Swagger UI](docs/screenshots/swagger.png) | ![Live tracking](docs/screenshots/live-tracking.png) |
 
-| MQTT → DB (simulator logs) | MySQL tables |
-|---|---|
-| ![Simulator](docs/screenshots/simulator-logs.png) | ![MySQL tables](docs/screenshots/mysql-tables.png) |
+**MySQL tables**
+
+![MySQL tables](docs/screenshots/mysql-tables.png)
 
 ---
 
@@ -667,13 +667,12 @@ The production template is **not deployed anywhere**; it needs real TLS certific
 
 ## 📝 Screenshot checklist
 
-Capture these and save them under `docs/screenshots/` (keep the names so the README images resolve):
+The screenshots shown above are saved under `docs/screenshots/`:
 
 | File | What to capture |
 |---|---|
 | `swagger.png` | `/docs` page with the endpoint list |
 | `live-tracking.png` | Flutter live map screen with BUS-001 moving |
-| `simulator-logs.png` | Terminal running `python -m scripts.gps_simulator` |
 | `mysql-tables.png` | MySQL Workbench showing the 8 tables and a few `gps_history` rows |
 
 ---
